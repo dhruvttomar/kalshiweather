@@ -1,0 +1,12 @@
+requests
+pandas
+tabulate
+matplotlib
+seaborn
+# bot dependencies
+aiohttp
+apscheduler
+cryptography
+python-dotenv
+pytz
+structlog
