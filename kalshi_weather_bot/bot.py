@@ -221,9 +221,9 @@ _condition3_attempted: set[str] = set()
 
 async def run_condition3_sweep(paper_mode: bool, tz_name: str) -> None:
     """
-    Condition 3: runs at 23:00 local for each timezone.
-    Only sweeps cities in tz_name — so Pacific cities are swept at 11pm Pacific,
-    Eastern cities at 11pm Eastern, etc.
+    Condition 3: runs at 21:00 local for each timezone.
+    Only sweeps cities in tz_name — so Pacific cities are swept at 9pm Pacific,
+    Eastern cities at 9pm Eastern, etc.
     If market has priced a bracket above CONDITION3_MIN_YES_CENTS, buy YES.
     """
     log.info("condition3_sweep_start", timezone=tz_name, paper=paper_mode)
@@ -405,7 +405,7 @@ def build_scheduler(paper_mode: bool) -> AsyncIOScheduler:
                 bet_size_usd=MORNING_BET_SIZE_USD,
             )
 
-    # Condition 3: one job per unique timezone at 23:00 local
+    # Condition 3: one job per unique timezone at 21:00 local
     seen_tz: set[str] = set()
     for city in CITIES:
         if city.timezone in seen_tz:
@@ -415,7 +415,7 @@ def build_scheduler(paper_mode: bool) -> AsyncIOScheduler:
         scheduler.add_job(
             run_condition3_sweep,
             trigger="cron",
-            hour=22,
+            hour=21,
             minute=0,
             timezone=tz,
             args=[paper_mode, city.timezone],
@@ -424,7 +424,7 @@ def build_scheduler(paper_mode: bool) -> AsyncIOScheduler:
             misfire_grace_time=600,
             replace_existing=True,
         )
-        log.info("condition3_job_registered", timezone=city.timezone, bet_at=f"22:00 {city.timezone}")
+        log.info("condition3_job_registered", timezone=city.timezone, bet_at=f"21:00 {city.timezone}")
 
     # Condition 4 data logger: every 15 min, all day (self-filters by local hour inside)
     scheduler.add_job(

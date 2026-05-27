@@ -4,7 +4,7 @@ City configurations: Kalshi series tickers, NOAA station IDs, bet timing, and ti
 Tiers (from backtest analysis):
   1 — bet at 14:00–15:00 local, 96–99% confidence high is already set
   2 — bet at 16:00–17:00 local, 95–98% confidence (rising-temp check applied)
-Condition 3 — separate 22:00 sweep: buy YES where market is already ≥85% confident
+Condition 3 — separate 21:00 sweep: buy YES where market is already ≥85% confident
 """
 
 from dataclasses import dataclass

@@ -150,15 +150,24 @@ class KalshiClient:
             ya = m.get("yes_ask_dollars")
             na = m.get("no_ask_dollars")
             yb = m.get("yes_bid_dollars")
+            yes_ask = float(ya) if ya is not None else None
+            yes_bid = float(yb) if yb is not None else None
+            # Kalshi often omits no_ask_dollars; derive it from yes_bid (NO ask = 1 - YES bid)
+            if na is not None:
+                no_ask = float(na)
+            elif yes_bid is not None:
+                no_ask = round(1.0 - yes_bid, 4)
+            else:
+                no_ask = None
             markets.append(KalshiMarket(
                 ticker=m["ticker"],
                 title=m.get("title", ""),
                 strike_type=strike_type,
                 floor_strike=m.get("floor_strike"),
                 cap_strike=m.get("cap_strike"),
-                yes_ask_dollars=float(ya) if ya is not None else None,
-                no_ask_dollars=float(na) if na is not None else None,
-                yes_bid_dollars=float(yb) if yb is not None else None,
+                yes_ask_dollars=yes_ask,
+                no_ask_dollars=no_ask,
+                yes_bid_dollars=yes_bid,
                 close_time=m.get("close_time", ""),
             ))
         return markets
@@ -261,6 +270,8 @@ class KalshiClient:
             await asyncio.sleep(10)
             updated = await self.get_order_status(order.order_id)
             if updated and updated.status in ("filled", "executed"):
+                if updated.filled == 0:
+                    updated.filled = order.quantity  # API race: fill_count_fp lags ~10s
                 log.info("order_filled", order_id=order.order_id, filled=updated.filled)
                 return updated
             if updated and updated.status == "canceled":
