@@ -151,6 +151,67 @@ async def get_gfs_forecast_high_f(
         return None
 
 
+async def get_temp_snapshot(
+    station_id: str,
+    city_tz: str,
+    session: aiohttp.ClientSession,
+) -> Optional[dict]:
+    """
+    Return a snapshot dict with:
+      current_f      — most recent METAR reading (°F)
+      running_high_f — max temp so far today (°F)
+      high_set_hour  — local hour when running high was observed
+    Returns None on fetch failure.
+    """
+    tz = pytz.timezone(city_tz)
+    now_local = datetime.now(tz)
+    midnight_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    midnight_utc = midnight_local.astimezone(timezone.utc)
+    start_iso = midnight_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    url = f"{NWS_BASE}/stations/{station_id}/observations"
+    params = {"start": start_iso, "limit": 48}
+
+    try:
+        async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=15)) as r:
+            r.raise_for_status()
+            data = await r.json()
+    except Exception as exc:
+        log.warning("noaa_snapshot_failed", station=station_id, error=str(exc))
+        return None
+
+    features = data.get("features", [])
+    if not features:
+        return None
+
+    # NWS returns most-recent first
+    readings = []
+    for feat in features:
+        props = feat.get("properties", {})
+        val   = props.get("temperature", {}).get("value")
+        ts_str = props.get("timestamp", "")
+        if val is None:
+            continue
+        temp_f = val * 9 / 5 + 32
+        try:
+            obs_dt = datetime.fromisoformat(ts_str).astimezone(tz)
+            obs_hour = obs_dt.hour
+        except Exception:
+            obs_hour = -1
+        readings.append((temp_f, obs_hour))
+
+    if not readings:
+        return None
+
+    current_f = readings[0][0]                        # most recent
+    max_temp, max_hour = max(readings, key=lambda x: x[0])
+    return {
+        "current_f":      round(current_f, 1),
+        "running_high_f": round(max_temp, 1),
+        "high_set_hour":  max_hour,
+    }
+
+
 async def get_forecast_high_f(
     lat: float,
     lon: float,

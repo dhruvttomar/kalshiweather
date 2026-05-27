@@ -8,7 +8,9 @@ down after all jobs have run (or at midnight UTC to be safe).
 """
 
 import asyncio
-from datetime import datetime
+import json
+from datetime import datetime, timezone
+from pathlib import Path
 
 import aiohttp
 import pytz
@@ -18,7 +20,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from .config import CITIES, BET_SIZE_USD, CityConfig, CONDITION3_MIN_YES_CENTS, FILL_TIMEOUT_SECONDS, MAX_YES_BUY_CENTS, MORNING_BET_CITIES, MORNING_BET_SIZE_USD
 from .kalshi_client import KalshiClient
 from .strategy import decide, decide_no_bets
-from .weather_client import get_forecast_high_f, get_gfs_forecast_high_f, get_observed_high_f, get_temp_trend
+from .weather_client import get_forecast_high_f, get_gfs_forecast_high_f, get_observed_high_f, get_temp_snapshot, get_temp_trend
 
 log = structlog.get_logger()
 
@@ -292,6 +294,72 @@ async def run_condition3_sweep(paper_mode: bool, tz_name: str) -> None:
             )
 
 
+PRICE_LOG_DIR = Path("/root/weatherkalshi/price_log")
+
+
+async def run_price_snapshot(paper_mode: bool) -> None:
+    """
+    Every 15 min: log current temp + running_high + all Kalshi bracket prices for
+    every city whose local hour is within the observation window (10:00–20:59).
+
+    One JSONL file per UTC date in PRICE_LOG_DIR. Each line is one market snapshot.
+    Used to measure whether Kalshi prices lag 1-hour METAR observations — the core
+    assumption behind the Condition 4 strategy.
+    """
+    PRICE_LOG_DIR.mkdir(parents=True, exist_ok=True)
+    date_str  = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    log_path  = PRICE_LOG_DIR / f"{date_str}.jsonl"
+    ts        = datetime.now(timezone.utc).isoformat()
+
+    async with aiohttp.ClientSession() as http_session:
+        async with KalshiClient(paper_mode=paper_mode) as kalshi:
+            for city in CITIES:
+                local_now  = datetime.now(pytz.timezone(city.timezone))
+                local_hour = local_now.hour
+                if not (10 <= local_hour <= 20):
+                    continue
+
+                snap = await get_temp_snapshot(city.noaa_station, city.timezone, http_session)
+                if snap is None:
+                    log.warning("snapshot_weather_failed", city=city.name)
+                    continue
+
+                date_suffix = _today_date_suffix(city.timezone)
+                markets = await kalshi.get_markets_for_series(city.kalshi_series, date_suffix)
+                if not markets:
+                    continue
+
+                for mkt in markets:
+                    record = {
+                        "ts":                   ts,
+                        "city":                 city.name,
+                        "local_hour":           local_hour,
+                        "local_minute":         local_now.minute,
+                        "current_f":            snap["current_f"],
+                        "running_high_f":       snap["running_high_f"],
+                        "high_set_hour":        snap["high_set_hour"],
+                        "ticker":               mkt.ticker,
+                        "strike_type":          mkt.strike_type,
+                        "floor_strike":         mkt.floor_strike,
+                        "cap_strike":           mkt.cap_strike,
+                        "yes_ask_c":            round(mkt.yes_ask_dollars * 100) if mkt.yes_ask_dollars is not None else None,
+                        "yes_bid_c":            round(mkt.yes_bid_dollars * 100) if mkt.yes_bid_dollars is not None else None,
+                        "no_ask_c":             round(mkt.no_ask_dollars  * 100) if mkt.no_ask_dollars  is not None else None,
+                        "running_high_in_bracket": mkt.contains(snap["running_high_f"]),
+                    }
+                    with open(log_path, "a") as f:
+                        f.write(json.dumps(record) + "\n")
+
+                log.info(
+                    "price_snapshot_logged",
+                    city=city.name,
+                    local_hour=local_hour,
+                    running_high_f=snap["running_high_f"],
+                    current_f=snap["current_f"],
+                    markets=len(markets),
+                )
+
+
 def build_scheduler(paper_mode: bool) -> AsyncIOScheduler:
     """Register one cron job per city at its configured local bet hour."""
     scheduler = AsyncIOScheduler()
@@ -357,6 +425,20 @@ def build_scheduler(paper_mode: bool) -> AsyncIOScheduler:
             replace_existing=True,
         )
         log.info("condition3_job_registered", timezone=city.timezone, bet_at=f"23:00 {city.timezone}")
+
+    # Condition 4 data logger: every 15 min, all day (self-filters by local hour inside)
+    scheduler.add_job(
+        run_price_snapshot,
+        trigger="cron",
+        minute="0,15,30,45",
+        timezone=pytz.utc,
+        args=[paper_mode],
+        id="price_snapshot",
+        name="Condition 4 price logger (every 15 min)",
+        misfire_grace_time=300,
+        replace_existing=True,
+    )
+    log.info("price_snapshot_job_registered", interval="every 15 min")
 
     return scheduler
 
