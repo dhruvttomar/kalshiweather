@@ -415,7 +415,7 @@ def build_scheduler(paper_mode: bool) -> AsyncIOScheduler:
         scheduler.add_job(
             run_condition3_sweep,
             trigger="cron",
-            hour=23,
+            hour=22,
             minute=0,
             timezone=tz,
             args=[paper_mode, city.timezone],
@@ -424,7 +424,7 @@ def build_scheduler(paper_mode: bool) -> AsyncIOScheduler:
             misfire_grace_time=600,
             replace_existing=True,
         )
-        log.info("condition3_job_registered", timezone=city.timezone, bet_at=f"23:00 {city.timezone}")
+        log.info("condition3_job_registered", timezone=city.timezone, bet_at=f"22:00 {city.timezone}")
 
     # Condition 4 data logger: every 15 min, all day (self-filters by local hour inside)
     scheduler.add_job(
