@@ -16,7 +16,7 @@ Our edge:
   find its bracket, and buy YES — paying ~30¢ for a near-certain $1 payout.
 
 Safety rule:
-  If the observed temperature is within 0.5°F of a bracket boundary (could
+  If the observed temperature is within 0.4°F of a bracket boundary (could
   round either way), skip the bet to avoid settling in the wrong bracket.
 """
 
@@ -30,7 +30,7 @@ from .kalshi_client import KalshiMarket
 
 log = structlog.get_logger()
 
-BOUNDARY_BUFFER_F = 0.6  # skip if observed high is this close to a bracket edge
+BOUNDARY_BUFFER_F = 0.4  # skip if observed high is this close to a bracket edge
 
 
 @dataclass
