@@ -36,13 +36,13 @@ CITIES: list[CityConfig] = [
     CityConfig("Austin",      1, 15, "KXHIGHAUS",   "KAUS", "America/Chicago",   30.19, -97.67),
 
     # ── Tier 2: bet at 16:00 local ─────────────────────────────────────────
-    CityConfig("Seattle",       2, 16, "KXHIGHTSEA",   "KSEA", "America/Los_Angeles",47.45, -122.31),
+    CityConfig("Seattle",       2, 18, "KXHIGHTSEA",   "KSEA", "America/Los_Angeles",47.45, -122.31),
     CityConfig("Miami",         2, 16, "KXHIGHMIA",    "KMIA", "America/New_York",   25.80,  -80.29),
     CityConfig("Boston",        2, 16, "KXHIGHTBOS",   "KBOS", "America/New_York",   42.36,  -71.01),
     CityConfig("Dallas",        2, 16, "KXHIGHTDAL",   "KDFW", "America/Chicago",    32.90,  -97.04),
     CityConfig("Minneapolis",   2, 16, "KXHIGHTMIN",   "KMSP", "America/Chicago",    44.88,  -93.22),
-    CityConfig("LA",            2, 16, "KXHIGHLAX",    "KLAX", "America/Los_Angeles",33.94, -118.41),
-    CityConfig("San Francisco", 2, 16, "KXHIGHTSFO",   "KSFO", "America/Los_Angeles",37.62, -122.38),
+    CityConfig("LA",            2, 18, "KXHIGHLAX",    "KLAX", "America/Los_Angeles",33.94, -118.41),
+    CityConfig("San Francisco", 2, 18, "KXHIGHTSFO",   "KSFO", "America/Los_Angeles",37.62, -122.38),
     CityConfig("New Orleans",   2, 16, "KXHIGHTNOLA",  "KMSY", "America/Chicago",    29.99,  -90.26),
     CityConfig("Oklahoma City", 2, 17, "KXHIGHTOKC",   "KOKC", "America/Chicago",    35.39,  -97.60),
     CityConfig("Philadelphia",  2, 16, "KXHIGHPHIL",   "KPHL", "America/New_York",   39.87,  -75.24),

@@ -50,20 +50,19 @@ async def run_city_bet(city: CityConfig, paper_mode: bool) -> None:
             log.error("weather_fetch_failed", city=city.name)
             return
 
-        # ── 1b. Skip if temp is still rising toward a higher forecast ─────────
-        if True:
-            trend = await get_temp_trend(city.noaa_station, city.timezone, http_session)
-            if trend == "rising":
-                forecast_high = await get_forecast_high_f(city.lat, city.lon, city.timezone, http_session)
-                if forecast_high is not None and forecast_high > observed_high + 2.0:
-                    log.info(
-                        "temp_still_rising_skip",
-                        city=city.name,
-                        observed_f=round(observed_high, 1),
-                        forecast_f=round(forecast_high, 1),
-                        gap_f=round(forecast_high - observed_high, 1),
-                    )
-                    return
+        # ── 1b. Skip if forecast suggests high hasn't been reached yet ────────
+        trend = await get_temp_trend(city.noaa_station, city.timezone, http_session)
+        forecast_high = await get_forecast_high_f(city.lat, city.lon, city.timezone, http_session)
+        if forecast_high is not None and forecast_high > observed_high + 2.0:
+            log.info(
+                "forecast_higher_skip",
+                city=city.name,
+                observed_f=round(observed_high, 1),
+                forecast_f=round(forecast_high, 1),
+                gap_f=round(forecast_high - observed_high, 1),
+                trend=trend,
+            )
+            return
 
         # ── 2. Get today's Kalshi markets ──────────────────────────────────
         date_suffix = _today_date_suffix(city.timezone)
