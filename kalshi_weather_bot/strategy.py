@@ -197,7 +197,7 @@ def decide_no_bets(
             log.info("no_bet_skip_no_ask", ticker=market.ticker)
             continue
 
-        if ask > MAX_NO_BUY_CENTS / 100:
+        if ask_cents is not None and ask_cents > MAX_NO_BUY_CENTS:
             log.info("no_bet_skip_too_expensive", ticker=market.ticker, no_ask_cents=ask_cents)
             continue
 
