@@ -3,7 +3,6 @@ Fetch observed temperatures and NWS hourly forecast for a city.
 Uses the NWS public API (no key required).
 """
 
-import asyncio
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -114,6 +113,42 @@ async def get_temp_trend(
     log.info("temp_trend", station=station_id, recent_f=round(readings[0], 1),
              oldest_f=round(readings[-1], 1), delta=round(delta, 1), trend=trend)
     return trend
+
+
+async def get_gfs_forecast_high_f(
+    lat: float,
+    lon: float,
+    city_tz: str,
+    session: aiohttp.ClientSession,
+) -> Optional[float]:
+    """
+    Fetch today's GFS-seamless daily max forecast from Open-Meteo (free, no key).
+    Used for morning bets — gives the model's best estimate for today's high.
+    """
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "daily": "temperature_2m_max",
+        "temperature_unit": "fahrenheit",
+        "timezone": city_tz,
+        "forecast_days": 1,
+        "models": "gfs_seamless",
+    }
+    try:
+        async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=15)) as r:
+            r.raise_for_status()
+            data = await r.json()
+        highs = data.get("daily", {}).get("temperature_2m_max", [])
+        if not highs or highs[0] is None:
+            log.warning("gfs_forecast_empty", lat=lat, lon=lon)
+            return None
+        forecast_f = float(highs[0])
+        log.info("gfs_morning_forecast", lat=lat, lon=lon, forecast_f=round(forecast_f, 1))
+        return forecast_f
+    except Exception as exc:
+        log.warning("gfs_forecast_failed", lat=lat, lon=lon, error=str(exc))
+        return None
 
 
 async def get_forecast_high_f(

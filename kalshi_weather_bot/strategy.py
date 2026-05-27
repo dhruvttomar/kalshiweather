@@ -25,7 +25,7 @@ from typing import Optional
 
 import structlog
 
-from .config import BET_SIZE_USD, MAX_YES_BUY_CENTS, PASSIVE_LIMIT_CENTS
+from .config import BET_SIZE_USD, MAX_NO_BUY_CENTS, MAX_YES_BUY_CENTS, MIN_YES_BUY_CENTS, PASSIVE_LIMIT_CENTS
 from .kalshi_client import KalshiMarket
 
 log = structlog.get_logger()
@@ -36,7 +36,7 @@ BOUNDARY_BUFFER_F = 0.6  # skip if observed high is this close to a bracket edge
 @dataclass
 class BetDecision:
     market: KalshiMarket
-    side: str           # always "yes" for this strategy
+    side: str           # "yes" or "no"
     price_cents: int    # limit order price in cents
     quantity: int       # contracts ($1 face each)
     observed_high_f: float
@@ -49,8 +49,21 @@ def _near_boundary(temp_f: float, market: KalshiMarket) -> bool:
 
     Settlement rounds temp_f to nearest integer. The real bracket boundaries
     are at floor_strike-0.5 (lower) and cap_strike+0.5 (upper), not at the
-    integer floor/cap values themselves.
+    integer floor/cap values themselves. less/greater brackets only have one
+    boundary to check.
     """
+    if market.strike_type == "less":
+        # Only upper boundary matters: cap_strike is the cutoff
+        if market.cap_strike is not None:
+            if abs(temp_f - (market.cap_strike - 0.5)) < BOUNDARY_BUFFER_F:
+                return True
+        return False
+    if market.strike_type == "greater":
+        # Only lower boundary matters
+        if market.floor_strike is not None:
+            if abs(temp_f - (market.floor_strike + 0.5)) < BOUNDARY_BUFFER_F:
+                return True
+        return False
     if market.floor_strike is not None:
         if abs(temp_f - (market.floor_strike - 0.5)) < BOUNDARY_BUFFER_F:
             return True
@@ -95,12 +108,30 @@ def decide(
         )
         return None
 
-    bracket_label = f"{int(market.floor_strike)}–{int(market.cap_strike)}°F"
+    if market.strike_type == "less":
+        bracket_label = f"≤{int(market.cap_strike) - 1}°F"
+    elif market.strike_type == "greater":
+        bracket_label = f"≥{int(market.floor_strike) + 1}°F"
+    else:
+        bracket_label = f"{int(market.floor_strike)}–{int(market.cap_strike)}°F"
 
     # Pricing: use live ask if reasonable, else post a passive limit
     ask = market.yes_ask_dollars
+    ask_cents = round(ask * 100) if ask is not None else None
+
+    # Skip if market is pricing YES too low — market knows something we don't
+    if ask_cents is not None and ask_cents < MIN_YES_BUY_CENTS:
+        log.info(
+            "low_price_skip",
+            observed_f=round(observed_high_f, 1),
+            bracket=bracket_label,
+            ask_cents=ask_cents,
+            min_cents=MIN_YES_BUY_CENTS,
+        )
+        return None
+
     if ask is not None and ask <= MAX_YES_BUY_CENTS / 100:
-        price_cents = round(ask * 100)
+        price_cents = ask_cents
         reason = f"took live YES ask {ask:.2f}"
     else:
         price_cents = PASSIVE_LIMIT_CENTS
@@ -130,3 +161,67 @@ def decide(
         reason=reason,
     )
     return decision
+
+
+def decide_no_bets(
+    yes_market: KalshiMarket,
+    all_markets: list[KalshiMarket],
+    bet_size_usd: float = BET_SIZE_USD,
+) -> list[BetDecision]:
+    """
+    Return NO bets on every bracket except the one we bet YES on.
+    Called after decide() returns a valid YES decision.
+    price_cents in each BetDecision is the NO price (what we pay).
+    The caller must send (100 - price_cents) as yes_price to the Kalshi API.
+    """
+    no_bets = []
+    for market in all_markets:
+        if market.ticker == yes_market.ticker:
+            continue
+
+        ask = market.no_ask_dollars
+        ask_cents = round(ask * 100) if ask is not None else None
+
+        if ask_cents is not None and ask_cents < MIN_YES_BUY_CENTS:
+            log.info("no_bet_skip_low_price", ticker=market.ticker, no_ask_cents=ask_cents)
+            continue
+
+        if market.strike_type == "less":
+            bracket_label = f"≤{int(market.cap_strike) - 1}°F"
+        elif market.strike_type == "greater":
+            bracket_label = f"≥{int(market.floor_strike) + 1}°F"
+        else:
+            bracket_label = f"{int(market.floor_strike)}–{int(market.cap_strike)}°F"
+
+        if ask is None:
+            log.info("no_bet_skip_no_ask", ticker=market.ticker)
+            continue
+
+        if ask > MAX_NO_BUY_CENTS / 100:
+            log.info("no_bet_skip_too_expensive", ticker=market.ticker, no_ask_cents=ask_cents)
+            continue
+
+        price_cents = ask_cents
+        reason = f"took live NO ask {ask:.2f}"
+
+        quantity = max(1, int(bet_size_usd / (price_cents / 100)))
+
+        no_bets.append(BetDecision(
+            market=market,
+            side="no",
+            price_cents=price_cents,
+            quantity=quantity,
+            observed_high_f=0.0,
+            bracket=bracket_label,
+            reason=reason,
+        ))
+        log.info(
+            "no_bet_decision",
+            ticker=market.ticker,
+            bracket=bracket_label,
+            no_ask=ask,
+            price_cents=price_cents,
+            quantity=quantity,
+        )
+
+    return no_bets

@@ -8,7 +8,7 @@ import base64
 import os
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 import aiohttp
@@ -26,7 +26,7 @@ RETRYABLE = {429, 500, 502, 503, 504}
 class KalshiMarket:
     ticker: str
     title: str
-    strike_type: str              # always "between" — 2°F range bracket
+    strike_type: str              # "between", "less", or "greater"
     floor_strike: Optional[float]
     cap_strike: Optional[float]
     yes_ask_dollars: Optional[float]
@@ -37,6 +37,10 @@ class KalshiMarket:
     def contains(self, temp_f: float) -> bool:
         """True when temp_f (rounded to integer °F) falls inside this bracket."""
         t = round(temp_f)
+        if self.strike_type == "less":
+            return t < self.cap_strike  # type: ignore
+        if self.strike_type == "greater":
+            return t > self.floor_strike  # type: ignore
         return self.floor_strike <= t <= self.cap_strike  # type: ignore
 
     @property
@@ -140,7 +144,8 @@ class KalshiClient:
         for m in data.get("markets", []):
             if date_suffix not in m["ticker"]:
                 continue
-            if m.get("strike_type") != "between":
+            strike_type = m.get("strike_type")
+            if strike_type not in ("between", "less", "greater"):
                 continue
             ya = m.get("yes_ask_dollars")
             na = m.get("no_ask_dollars")
@@ -148,7 +153,7 @@ class KalshiClient:
             markets.append(KalshiMarket(
                 ticker=m["ticker"],
                 title=m.get("title", ""),
-                strike_type="between",
+                strike_type=strike_type,
                 floor_strike=m.get("floor_strike"),
                 cap_strike=m.get("cap_strike"),
                 yes_ask_dollars=float(ya) if ya is not None else None,
@@ -207,6 +212,7 @@ class KalshiClient:
             price_cents=price_cents,
             quantity=quantity,
             status=o.get("status", "open"),
+            filled=int(float(o.get("fill_count_fp", 0) or 0)),
         )
 
     async def get_order_status(self, order_id: str) -> PlacedOrder | None:
@@ -224,7 +230,7 @@ class KalshiClient:
             price_cents=o.get("yes_price", 0),
             quantity=o.get("count", 0),
             status=o.get("status", "open"),
-            filled=o.get("fill_count", 0),
+            filled=int(float(o.get("fill_count_fp", 0) or 0)),
         )
 
     async def cancel_order(self, order_id: str) -> bool:
@@ -239,7 +245,15 @@ class KalshiClient:
 
     async def wait_for_fill(self, order: PlacedOrder, timeout_seconds: int = 300) -> PlacedOrder:
         """Poll order status until filled or timeout, then cancel."""
-        if self._paper or order.status == "filled":
+        if self._paper:
+            return order
+
+        # Order may have filled immediately but fill_count races the response — poll once to confirm
+        if order.status == "filled":
+            updated = await self.get_order_status(order.order_id)
+            if updated and updated.filled > 0:
+                return updated
+            order.filled = order.quantity  # fallback: status=filled means all contracts filled
             return order
 
         deadline = time.monotonic() + timeout_seconds

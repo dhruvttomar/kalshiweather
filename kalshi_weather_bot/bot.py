@@ -8,7 +8,6 @@ down after all jobs have run (or at midnight UTC to be safe).
 """
 
 import asyncio
-import os
 from datetime import datetime
 
 import aiohttp
@@ -16,10 +15,10 @@ import pytz
 import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from .config import CITIES, CityConfig, FILL_TIMEOUT_SECONDS
+from .config import CITIES, BET_SIZE_USD, CityConfig, CONDITION3_MIN_YES_CENTS, FILL_TIMEOUT_SECONDS, MAX_YES_BUY_CENTS, MORNING_BET_CITIES, MORNING_BET_SIZE_USD
 from .kalshi_client import KalshiClient
-from .strategy import decide
-from .weather_client import get_forecast_high_f, get_observed_high_f, get_temp_trend
+from .strategy import decide, decide_no_bets
+from .weather_client import get_forecast_high_f, get_gfs_forecast_high_f, get_observed_high_f, get_temp_trend
 
 log = structlog.get_logger()
 
@@ -49,8 +48,8 @@ async def run_city_bet(city: CityConfig, paper_mode: bool) -> None:
             log.error("weather_fetch_failed", city=city.name)
             return
 
-        # ── 1b. Tier 2/3 only: skip if temp is still rising toward a higher forecast ──
-        if city.tier >= 2:
+        # ── 1b. Skip if temp is still rising toward a higher forecast ─────────
+        if True:
             trend = await get_temp_trend(city.noaa_station, city.timezone, http_session)
             if trend == "rising":
                 forecast_high = await get_forecast_high_f(city.lat, city.lon, city.timezone, http_session)
@@ -97,7 +96,29 @@ async def run_city_bet(city: CityConfig, paper_mode: bool) -> None:
                 paper=paper_mode,
             )
 
-            # ── 5. Wait for fill ───────────────────────────────────────────
+            # ── 5. Place NO bets on all other brackets ─────────────────────
+            no_decisions = decide_no_bets(decision.market, markets)
+            no_orders = []
+            for no_dec in no_decisions:
+                no_order = await kalshi.place_limit_order(
+                    ticker=no_dec.market.ticker,
+                    side="no",
+                    price_cents=100 - no_dec.price_cents,  # API takes yes_price; NO at X¢ = yes_price 100-X
+                    quantity=no_dec.quantity,
+                )
+                no_orders.append((no_dec, no_order))
+                log.info(
+                    "no_order_placed",
+                    city=city.name,
+                    ticker=no_dec.market.ticker,
+                    bracket=no_dec.bracket,
+                    no_price_cents=no_dec.price_cents,
+                    quantity=no_dec.quantity,
+                    order_id=no_order.order_id,
+                    paper=paper_mode,
+                )
+
+            # ── 6. Wait for YES fill ───────────────────────────────────────
             filled = await kalshi.wait_for_fill(order, timeout_seconds=FILL_TIMEOUT_SECONDS)
             status = "filled" if filled.status in ("filled", "executed") else filled.status
             log.info(
@@ -108,6 +129,166 @@ async def run_city_bet(city: CityConfig, paper_mode: bool) -> None:
                 status=status,
                 filled_contracts=filled.filled,
                 cost_usd=round(filled.filled * decision.price_cents / 100, 2),
+            )
+
+            # Wait for NO fills concurrently
+            if no_orders:
+                no_fills = await asyncio.gather(*[
+                    kalshi.wait_for_fill(no_order, timeout_seconds=FILL_TIMEOUT_SECONDS)
+                    for _, no_order in no_orders
+                ])
+                for (no_dec, _), no_filled in zip(no_orders, no_fills):
+                    no_status = "filled" if no_filled.status in ("filled", "executed") else no_filled.status
+                    log.info(
+                        "no_bet_done",
+                        city=city.name,
+                        bracket=no_dec.bracket,
+                        order_id=no_filled.order_id,
+                        status=no_status,
+                        filled_contracts=no_filled.filled,
+                        cost_usd=round(no_filled.filled * no_dec.price_cents / 100, 2),
+                    )
+
+
+async def run_morning_bet(city: CityConfig, paper_mode: bool) -> None:
+    """Morning forecast bet: fires at 09:00 local, bets on the predicted bracket.
+
+    Uses NWS NBM hourly forecast as primary (HRRR-blended, most accurate for US).
+    Falls back to GFS seamless if NWS is unavailable.
+    """
+    log.info("morning_bet_start", city=city.name, paper=paper_mode)
+
+    async with aiohttp.ClientSession() as http_session:
+        forecast_high = await get_forecast_high_f(city.lat, city.lon, city.timezone, http_session)
+        source = "nws_nbm"
+        if forecast_high is None:
+            log.warning("nws_forecast_unavailable_trying_gfs", city=city.name)
+            forecast_high = await get_gfs_forecast_high_f(city.lat, city.lon, city.timezone, http_session)
+            source = "gfs_seamless"
+        if forecast_high is None:
+            log.warning("morning_forecast_unavailable", city=city.name)
+            return
+        log.info("morning_forecast_source", city=city.name, source=source, forecast_f=round(forecast_high, 1))
+
+        date_suffix = _today_date_suffix(city.timezone)
+        async with KalshiClient(paper_mode=paper_mode) as kalshi:
+            markets = await kalshi.get_markets_for_series(city.kalshi_series, date_suffix)
+            if not markets:
+                log.warning("morning_no_markets", city=city.name, series=city.kalshi_series)
+                return
+
+            decision = decide(forecast_high, markets, bet_size_usd=MORNING_BET_SIZE_USD)
+            if decision is None:
+                log.info("morning_no_bet", city=city.name, forecast_f=round(forecast_high, 1))
+                return
+
+            order = await kalshi.place_limit_order(
+                ticker=decision.market.ticker,
+                side="yes",
+                price_cents=decision.price_cents,
+                quantity=decision.quantity,
+            )
+            log.info(
+                "morning_order_placed",
+                city=city.name,
+                ticker=decision.market.ticker,
+                bracket=decision.bracket,
+                forecast_f=round(forecast_high, 1),
+                forecast_source=source,
+                price_cents=decision.price_cents,
+                quantity=decision.quantity,
+                order_id=order.order_id,
+                paper=paper_mode,
+            )
+
+            filled = await kalshi.wait_for_fill(order, timeout_seconds=FILL_TIMEOUT_SECONDS)
+            status = "filled" if filled.status in ("filled", "executed") else filled.status
+            log.info(
+                "morning_bet_done",
+                city=city.name,
+                bracket=decision.bracket,
+                order_id=order.order_id,
+                status=status,
+                filled_contracts=filled.filled,
+                cost_usd=round(filled.filled * decision.price_cents / 100, 2),
+            )
+
+
+_condition3_attempted: set[str] = set()
+
+
+async def run_condition3_sweep(paper_mode: bool, tz_name: str) -> None:
+    """
+    Condition 3: runs at 23:00 local for each timezone.
+    Only sweeps cities in tz_name — so Pacific cities are swept at 11pm Pacific,
+    Eastern cities at 11pm Eastern, etc.
+    If market has priced a bracket above CONDITION3_MIN_YES_CENTS, buy YES.
+    """
+    log.info("condition3_sweep_start", timezone=tz_name, paper=paper_mode)
+
+    async with KalshiClient(paper_mode=paper_mode) as kalshi:
+        for city in CITIES:
+            if city.timezone != tz_name:
+                continue
+            key = f"c3_{city.name}"
+            if key in _condition3_attempted:
+                continue
+
+            date_suffix = _today_date_suffix(city.timezone)
+            markets = await kalshi.get_markets_for_series(city.kalshi_series, date_suffix)
+            if not markets:
+                continue
+
+            # Find a bracket the market is highly confident about
+            confident = [
+                m for m in markets
+                if m.yes_ask_dollars is not None
+                and round(m.yes_ask_dollars * 100) >= CONDITION3_MIN_YES_CENTS
+                and round(m.yes_ask_dollars * 100) <= MAX_YES_BUY_CENTS
+            ]
+            if not confident:
+                log.info("condition3_no_signal", city=city.name)
+                continue
+
+            market = max(confident, key=lambda m: m.yes_ask_dollars)
+            ask_cents = round(market.yes_ask_dollars * 100)
+
+            if market.strike_type == "less":
+                bracket_label = f"≤{int(market.cap_strike) - 1}°F"
+            elif market.strike_type == "greater":
+                bracket_label = f"≥{int(market.floor_strike) + 1}°F"
+            else:
+                bracket_label = f"{int(market.floor_strike)}–{int(market.cap_strike)}°F"
+
+            quantity = max(1, int(BET_SIZE_USD / (ask_cents / 100)))
+            _condition3_attempted.add(key)
+
+            order = await kalshi.place_limit_order(
+                ticker=market.ticker,
+                side="yes",
+                price_cents=ask_cents,
+                quantity=quantity,
+            )
+            log.info(
+                "condition3_order_placed",
+                city=city.name,
+                ticker=market.ticker,
+                bracket=bracket_label,
+                yes_ask_cents=ask_cents,
+                quantity=quantity,
+                order_id=order.order_id,
+                paper=paper_mode,
+            )
+
+            filled = await kalshi.wait_for_fill(order, timeout_seconds=FILL_TIMEOUT_SECONDS)
+            status = "filled" if filled.status in ("filled", "executed") else filled.status
+            log.info(
+                "condition3_bet_done",
+                city=city.name,
+                bracket=bracket_label,
+                status=status,
+                filled_contracts=filled.filled,
+                cost_usd=round(filled.filled * ask_cents / 100, 2),
             )
 
 
@@ -135,6 +316,47 @@ def build_scheduler(paper_mode: bool) -> AsyncIOScheduler:
             tier=city.tier,
             bet_at=f"{city.bet_hour_local:02d}:00 {city.timezone}",
         )
+
+        if city.name in MORNING_BET_CITIES:
+            scheduler.add_job(
+                run_morning_bet,
+                trigger="cron",
+                hour=9,
+                minute=0,
+                timezone=tz,
+                args=[city, paper_mode],
+                id=f"morning_{city.name.replace(' ', '_')}",
+                name=f"Morning GFS Bet {city.name}",
+                misfire_grace_time=600,
+                replace_existing=True,
+            )
+            log.info(
+                "morning_job_registered",
+                city=city.name,
+                bet_at=f"09:00 {city.timezone}",
+                bet_size_usd=MORNING_BET_SIZE_USD,
+            )
+
+    # Condition 3: one job per unique timezone at 23:00 local
+    seen_tz: set[str] = set()
+    for city in CITIES:
+        if city.timezone in seen_tz:
+            continue
+        seen_tz.add(city.timezone)
+        tz = pytz.timezone(city.timezone)
+        scheduler.add_job(
+            run_condition3_sweep,
+            trigger="cron",
+            hour=23,
+            minute=0,
+            timezone=tz,
+            args=[paper_mode, city.timezone],
+            id=f"condition3_{city.timezone.replace('/', '_')}",
+            name=f"Condition 3 sweep ({city.timezone})",
+            misfire_grace_time=600,
+            replace_existing=True,
+        )
+        log.info("condition3_job_registered", timezone=city.timezone, bet_at=f"23:00 {city.timezone}")
 
     return scheduler
 
