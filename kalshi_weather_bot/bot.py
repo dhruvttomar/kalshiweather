@@ -15,6 +15,7 @@ Bot shuts down at 02:00 UTC next calendar day.
 
 import asyncio
 import json
+import os
 import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -809,7 +810,7 @@ async def run_condition3_sweep(paper_mode: bool, tz_name: str) -> None:
 
 # ── Price Snapshot (unchanged) ───────────────────────────────────────────────
 
-PRICE_LOG_DIR = Path("/root/weatherkalshi/price_log")
+PRICE_LOG_DIR = Path(os.environ.get("PRICE_LOG_DIR", "price_log"))
 
 
 async def run_price_snapshot(paper_mode: bool = False) -> None:
