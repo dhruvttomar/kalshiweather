@@ -2,6 +2,20 @@
 Bracket confidence scoring: combines multi-model forecasts, METAR running high,
 and market-implied probability into a single 0.0–1.0 confidence estimate.
 
+╔══════════════════════════════════════════════════════════════════════════════╗
+║  WARNING: WEIGHTS AND THRESHOLDS ARE UNCALIBRATED                          ║
+║                                                                              ║
+║  The weights below (ECMWF=0.30, GFS=0.15, NBM=0.25, METAR=0.20,           ║
+║  market=0.10) and the betting thresholds (0.85 / 0.90 / 0.95) in           ║
+║  config.py are REASONABLE PRIORS, not empirically validated values.         ║
+║                                                                              ║
+║  They have NOT been fit against realized settlement outcomes.                ║
+║  Confidence scores should NOT be treated as true probabilities until         ║
+║  calibrate.py has been run against ≥30 days of live (state, outcome) data. ║
+║                                                                              ║
+║  Until calibration is complete, treat this as a directional signal only.    ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
 Weights (to be tuned via backtest):
   ECMWF 0.30 | GFS 0.15 | NBM 0.25 | METAR 0.20 | market-implied 0.10
 METAR weight is zeroed before 12:00 local and redistributed proportionally to others.
