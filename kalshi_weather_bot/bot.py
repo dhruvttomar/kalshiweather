@@ -45,6 +45,7 @@ from .config import (
 from .confidence import compute_bracket_confidence
 from .fees import expected_value_cents
 from .kalshi_client import KalshiClient, KalshiMarket
+from .state import load_state, save_state
 from .strategy import decide_no_bets
 from .weather_client import (
     get_ecmwf_forecast_high_f,
@@ -64,6 +65,61 @@ FORECAST_CACHE_TTL_SECONDS = 3600 * 6  # forecasts update every ~6h
 
 # Condition 3 dedup
 _condition3_attempted: set[str] = set()
+
+
+def _persist_state() -> None:
+    """Write current in-memory positions and condition-3 dedup set to disk."""
+    try:
+        save_state(_positions, _condition3_attempted)
+    except Exception as exc:  # never let persistence failure kill a trading job
+        log.warning("state_save_failed", error=str(exc))
+
+
+def _restore_state() -> None:
+    """Load persisted positions and condition-3 dedup set into memory on startup."""
+    global _positions, _condition3_attempted
+    try:
+        data = load_state()
+    except Exception as exc:
+        log.warning("state_load_failed", error=str(exc))
+        return
+    _positions = data.get("positions", {}) or {}
+    _condition3_attempted = set(data.get("condition3_attempted", []) or [])
+    log.info(
+        "state_restored",
+        cities_with_positions=len(_positions),
+        condition3_attempted=len(_condition3_attempted),
+    )
+
+
+async def reconcile_positions(kalshi: KalshiClient) -> None:
+    """
+    Fetch live positions from Kalshi and log any discrepancy vs in-memory _positions.
+    Does NOT auto-fix — operator reviews logs and decides.
+    """
+    try:
+        data = await kalshi._get("/portfolio/positions", auth=True)
+    except Exception as exc:
+        log.warning("reconcile_fetch_failed", error=str(exc))
+        return
+
+    live_tickers: set[str] = set()
+    for pos in data.get("market_positions", []) or []:
+        ticker = pos.get("ticker")
+        qty = pos.get("position", 0)
+        if ticker and qty:
+            live_tickers.add(ticker)
+
+    local_tickers = {t for city in _positions.values() for t in city}
+
+    only_local = local_tickers - live_tickers
+    only_live = live_tickers - local_tickers
+    if only_local:
+        log.warning("reconcile_local_not_live", tickers=sorted(only_local))
+    if only_live:
+        log.warning("reconcile_live_not_local", tickers=sorted(only_live))
+    if not only_local and not only_live:
+        log.info("reconcile_ok", positions=len(live_tickers))
 
 
 def _today_date_suffix(tz: str) -> str:
@@ -283,6 +339,7 @@ async def run_morning_convergence_bet(city: CityConfig, paper_mode: bool = False
         if status == "filled":
             city_positions = _positions.setdefault(city.name, {})
             city_positions[market.ticker] = ask_cents
+            _persist_state()
 
         log.info(
             "morning_bet_done",
@@ -399,6 +456,7 @@ async def run_post_fill_rotation(
                         city_pos = _positions.setdefault(city.name, {})
                         city_pos.pop(ticker, None)
                         city_pos[rotation_target.ticker] = new_ask_cents
+                        _persist_state()
                 return
 
             elif should_exit:
@@ -421,6 +479,7 @@ async def run_post_fill_rotation(
                 await kalshi.wait_for_fill(exit_order, timeout_seconds=FILL_TIMEOUT_SECONDS)
                 city_pos = _positions.setdefault(city.name, {})
                 city_pos.pop(ticker, None)
+                _persist_state()
                 return
 
     log.info("post_fill_rotation_hold", city=city.name, ticker=ticker)
@@ -570,6 +629,7 @@ async def run_continuous_monitor(city: CityConfig, paper_mode: bool = False) -> 
         if status == "filled":
             city_pos = _positions.setdefault(city.name, {})
             city_pos[best_market.ticker] = ask_cents
+            _persist_state()
             # Fire post-fill rotation as background task
             asyncio.create_task(
                 run_post_fill_rotation(city, best_market.ticker, ask_cents, paper_mode),
@@ -716,6 +776,7 @@ async def run_condition3_sweep(paper_mode: bool, tz_name: str) -> None:
             bracket_label = _bracket_label(market)
             quantity = max(1, int(BASE_BET_SIZE_USD / (ask_cents / 100)))
             _condition3_attempted.add(key)
+            _persist_state()
 
             order = await kalshi.place_limit_order(
                 ticker=market.ticker,
@@ -913,6 +974,20 @@ def build_scheduler(paper_mode: bool = False) -> AsyncIOScheduler:
 async def run(paper_mode: bool = False) -> None:
     mode_label = "PAPER" if paper_mode else "LIVE"
     log.warning("bot_starting", mode=mode_label, cities=len(CITIES))
+
+    # Restore persisted positions / condition-3 dedup before doing anything.
+    from .state import STATE_FILE
+    state_existed = STATE_FILE.exists()
+    _restore_state()
+
+    # Reconcile in-memory positions against live Kalshi state (log-only) if we
+    # restored anything from a prior run.
+    if state_existed and not paper_mode:
+        try:
+            async with KalshiClient(paper_mode=paper_mode) as kalshi:
+                await reconcile_positions(kalshi)
+        except Exception as exc:
+            log.warning("reconcile_startup_failed", error=str(exc))
 
     scheduler = build_scheduler(paper_mode)
     scheduler.start()
