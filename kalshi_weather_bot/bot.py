@@ -105,11 +105,31 @@ def _bracket_label(market: KalshiMarket) -> str:
 
 
 def _bracket_floor_cap(market: KalshiMarket) -> tuple[int, int]:
-    """Return (floor, cap) integers for the confidence scorer."""
+    """Return (floor, cap) integers for tail-aware bracket bounds.
+
+    NOTE: no longer used by the confidence scorer (which now reads strike_type
+    and the raw strikes directly). Kept for any callers needing synthetic bounds.
+    """
     if market.strike_type == "less":
         return 0, int(market.cap_strike) - 1
     elif market.strike_type == "greater":
         return int(market.floor_strike) + 1, 200
+    else:
+        return int(market.floor_strike), int(market.cap_strike)
+
+
+def _confidence_bounds(market: KalshiMarket) -> tuple[int, int]:
+    """Return (floor, cap) ints passed to compute_bracket_confidence.
+
+    For tails, the relevant threshold is the single defined strike:
+      greater -> threshold = floor_strike (used as bracket_floor)
+      less    -> threshold = cap_strike   (used as bracket_cap)
+    For between, the true floor/cap define the Gaussian center.
+    """
+    if market.strike_type == "less":
+        return 0, int(market.cap_strike)
+    elif market.strike_type == "greater":
+        return int(market.floor_strike), 0
     else:
         return int(market.floor_strike), int(market.cap_strike)
 
@@ -125,11 +145,12 @@ def _score_markets(
     """Return list of (market, confidence) sorted by confidence descending."""
     scored = []
     for m in markets:
-        floor_i, cap_i = _bracket_floor_cap(m)
+        floor_i, cap_i = _confidence_bounds(m)
         ask_cents = m.yes_ask_cents
         conf = compute_bracket_confidence(
             bracket_floor=floor_i,
             bracket_cap=cap_i,
+            strike_type=m.strike_type,
             ecmwf_high=ecmwf_high,
             gfs_high=gfs_high,
             nbm_high=nbm_high,
