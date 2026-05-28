@@ -90,6 +90,8 @@ def backtest_city(name: str, csv_stem: str, bet_hour: int) -> dict:
     total = wins + losses + skips
     win_rate = wins / bets * 100 if bets > 0 else 0
     contracts = int(BET_SIZE_USD / (BET_COST_CENTS / 100))
+    # fees now modeled via kalshi_weather_bot.fees (calc_fee_cents); this gross
+    # P&L does not yet subtract per-contract trading fees.
     pnl = wins * contracts * 1.00 - bets * contracts * (BET_COST_CENTS / 100)
 
     return {

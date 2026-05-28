@@ -199,6 +199,8 @@ async def backtest_city(session, name, lat, lon, tz):
                     pnl_c = (our_price - mkt_price) * contracts * 100
                     n_wins += 1
 
+                # fees now modeled via kalshi_weather_bot.fees (calc_fee_cents);
+                # this gross P&L does not yet subtract per-contract trading fees.
                 total_pnl_c += pnl_c
                 n_trades    += 1
                 trades_by_hour[buy_h] += 1

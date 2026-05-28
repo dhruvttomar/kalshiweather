@@ -81,3 +81,7 @@ CONDITION3_MIN_YES_CENTS = 85  # only act when market is ≥85% confident
 
 # How long to wait for a limit order to fill before cancelling (seconds)
 FILL_TIMEOUT_SECONDS = 300  # 5 minutes
+
+# Fee model (see kalshi_weather_bot/fees.py)
+FEE_RATE = 0.07  # TODO: verify against current Kalshi fee schedule
+EV_MARGIN_CENTS = 5  # minimum expected-value edge above fees to place any bet

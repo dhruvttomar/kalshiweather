@@ -33,6 +33,7 @@ from .config import (
     CONFIDENCE_THRESHOLD_HIGH,
     CONFIDENCE_THRESHOLD_LOW,
     CONFIDENCE_THRESHOLD_MED,
+    EV_MARGIN_CENTS,
     FILL_TIMEOUT_SECONDS,
     MAX_NO_BUY_CENTS,
     MAX_YES_BUY_CENTS,
@@ -42,6 +43,7 @@ from .config import (
     POST_FILL_ROTATION_DROP_CENTS,
 )
 from .confidence import compute_bracket_confidence
+from .fees import expected_value_cents
 from .kalshi_client import KalshiClient, KalshiMarket
 from .strategy import decide_no_bets
 from .weather_client import (
@@ -228,6 +230,34 @@ async def run_morning_convergence_bet(city: CityConfig, paper_mode: bool = False
             return
 
         quantity = max(1, int(bet_usd / (ask_cents / 100)))
+
+        # EV gate: estimate win probability for this bracket and skip if the
+        # net expected value (after fees) is below EV_MARGIN_CENTS.
+        floor_i, cap_i = _confidence_bounds(market)
+        morning_hour = datetime.now(pytz.timezone(city.timezone)).hour
+        win_prob = compute_bracket_confidence(
+            bracket_floor=floor_i,
+            bracket_cap=cap_i,
+            strike_type=market.strike_type,
+            ecmwf_high=ecmwf_high,
+            gfs_high=gfs_high,
+            nbm_high=nbm_high,
+            metar_running_high=None,
+            market_yes_ask_cents=ask_cents,
+            hour_of_day=morning_hour,
+        )
+        ev = expected_value_cents(quantity, ask_cents, win_prob)
+        if ev < EV_MARGIN_CENTS:
+            log.info(
+                "morning_ev_skip",
+                city=city.name,
+                bracket=_bracket_label(market),
+                price_cents=ask_cents,
+                win_prob=round(win_prob, 3),
+                ev_cents=round(ev, 1),
+            )
+            return
+
         order = await kalshi.place_limit_order(
             ticker=market.ticker,
             side="yes",
@@ -471,6 +501,20 @@ async def run_continuous_monitor(city: CityConfig, paper_mode: bool = False) -> 
             bet_usd = 1.0
 
         quantity = max(1, int(bet_usd / (ask_cents / 100)))
+
+        # EV gate: skip YES if net expected value (after fees) is below margin.
+        ev = expected_value_cents(quantity, ask_cents, best_conf)
+        if ev < EV_MARGIN_CENTS:
+            log.info(
+                "monitor_ev_skip",
+                city=city.name,
+                bracket=_bracket_label(best_market),
+                price_cents=ask_cents,
+                confidence=round(best_conf, 3),
+                ev_cents=round(ev, 1),
+            )
+            return
+
         order = await kalshi.place_limit_order(
             ticker=best_market.ticker,
             side="yes",
@@ -586,12 +630,29 @@ async def run_late_day_no_sweep(city: CityConfig, paper_mode: bool = False) -> N
         # Bet NO on all brackets except the best one. Place each order exactly
         # once, collecting the PlacedOrder objects so we can await their fills.
         no_bets = decide_no_bets(best_market, markets)
+        # Per-bracket YES confidence, used to estimate the NO win probability for the EV gate.
+        conf_by_ticker = {m.ticker: c for m, c in scored}
         placed_orders = []
         for no_dec in no_bets:
+            no_price_cents = 100 - no_dec.price_cents
+            # NO wins when this bracket does NOT win: win_prob = 1 - bracket_confidence.
+            no_win_prob = 1.0 - conf_by_ticker.get(no_dec.market.ticker, 0.0)
+            no_ev = expected_value_cents(no_dec.quantity, no_price_cents, no_win_prob)
+            if no_ev < EV_MARGIN_CENTS:
+                log.info(
+                    "late_day_no_ev_skip",
+                    city=city.name,
+                    ticker=no_dec.market.ticker,
+                    bracket=no_dec.bracket,
+                    no_price_cents=no_price_cents,
+                    no_win_prob=round(no_win_prob, 3),
+                    ev_cents=round(no_ev, 1),
+                )
+                continue
             no_order = await kalshi.place_limit_order(
                 ticker=no_dec.market.ticker,
                 side="no",
-                price_cents=100 - no_dec.price_cents,
+                price_cents=no_price_cents,
                 quantity=no_dec.quantity,
             )
             placed_orders.append(no_order)
