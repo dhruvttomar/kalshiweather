@@ -469,7 +469,8 @@ async def run_continuous_monitor(city: CityConfig, paper_mode: bool = False) -> 
             paper=paper_mode,
         )
 
-        # Place NO bets on very-low-confidence brackets (exclude the YES bracket)
+        # Place NO bets on very-low-confidence brackets (exclude the YES bracket).
+        # fire-and-forget: NO fills don't block YES position management
         low_conf_markets = [m for m, c in scored if c <= 0.05 and m.ticker != best_market.ticker]
         no_bets = decide_no_bets(best_market, low_conf_markets if low_conf_markets else markets)
         for no_dec in no_bets:
@@ -509,21 +510,6 @@ async def run_continuous_monitor(city: CityConfig, paper_mode: bool = False) -> 
                 run_post_fill_rotation(city, best_market.ticker, ask_cents, paper_mode),
                 name=f"rotation_{city.name}_{best_market.ticker}",
             )
-
-        # Wait for NO fills concurrently (best-effort, no blocking)
-        if no_bets:
-            await asyncio.gather(*[
-                kalshi.wait_for_fill(
-                    await kalshi.place_limit_order(
-                        ticker=no_dec.market.ticker,
-                        side="no",
-                        price_cents=100 - no_dec.price_cents,
-                        quantity=no_dec.quantity,
-                    ),
-                    timeout_seconds=FILL_TIMEOUT_SECONDS,
-                )
-                for no_dec in []  # NO orders already placed above; skip duplicate wait
-            ])
 
 
 # ── Late Day NO Sweep ────────────────────────────────────────────────────────
