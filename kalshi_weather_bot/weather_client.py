@@ -71,6 +71,9 @@ async def get_temp_trend(
     """
     Return 'rising', 'falling', or 'flat' based on the last 3 hourly readings.
     'rising' means the most recent reading is higher than 2 hours ago by >1°F.
+
+    NOTE: not currently used in the live trading path. Retained for potential use
+    in future forecast_higher_skip logic or confidence scoring enhancements.
     """
     tz = pytz.timezone(city_tz)
     now_local = datetime.now(tz)
