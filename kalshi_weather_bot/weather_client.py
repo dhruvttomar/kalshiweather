@@ -120,10 +120,10 @@ async def get_gfs_forecast_high_f(
     lon: float,
     city_tz: str,
     session: aiohttp.ClientSession,
-) -> Optional[float]:
+) -> tuple[Optional[float], list[float]]:
     """
     Fetch today's GFS-seamless daily max forecast from Open-Meteo (free, no key).
-    Used for morning bets — gives the model's best estimate for today's high.
+    Returns (daily_max, []) — GFS daily endpoint doesn't provide hourly data.
     """
     url = "https://api.open-meteo.com/v1/forecast"
     params = {
@@ -142,13 +142,133 @@ async def get_gfs_forecast_high_f(
         highs = data.get("daily", {}).get("temperature_2m_max", [])
         if not highs or highs[0] is None:
             log.warning("gfs_forecast_empty", lat=lat, lon=lon)
-            return None
+            return None, []
         forecast_f = float(highs[0])
-        log.info("gfs_morning_forecast", lat=lat, lon=lon, forecast_f=round(forecast_f, 1))
-        return forecast_f
+        log.info("gfs_forecast", lat=lat, lon=lon, forecast_f=round(forecast_f, 1))
+        return forecast_f, []
     except Exception as exc:
         log.warning("gfs_forecast_failed", lat=lat, lon=lon, error=str(exc))
-        return None
+        return None, []
+
+
+async def get_ecmwf_forecast_high_f(
+    lat: float,
+    lon: float,
+    city_tz: str,
+    session: aiohttp.ClientSession,
+) -> tuple[Optional[float], list[float]]:
+    """
+    Fetch today's ECMWF IFS 0.25° forecast from Open-Meteo (free, no key).
+    Returns (daily_max, hourly_temps_for_today).
+    Log event: ecmwf_forecast
+    """
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "daily": "temperature_2m_max",
+        "hourly": "temperature_2m,precipitation_probability,cloudcover,windspeed_10m",
+        "temperature_unit": "fahrenheit",
+        "timezone": city_tz,
+        "forecast_days": 1,
+        "models": "ecmwf_ifs025",
+    }
+    try:
+        async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=15)) as r:
+            r.raise_for_status()
+            data = await r.json()
+
+        highs = data.get("daily", {}).get("temperature_2m_max", [])
+        daily_max: Optional[float] = None
+        if highs and highs[0] is not None:
+            daily_max = float(highs[0])
+
+        hourly_temps: list[float] = []
+        hourly_data = data.get("hourly", {})
+        raw_temps = hourly_data.get("temperature_2m", [])
+        for t in raw_temps:
+            if t is not None:
+                hourly_temps.append(float(t))
+
+        log.info(
+            "ecmwf_forecast",
+            lat=lat,
+            lon=lon,
+            forecast_f=round(daily_max, 1) if daily_max is not None else None,
+            hourly_count=len(hourly_temps),
+        )
+        return daily_max, hourly_temps
+    except Exception as exc:
+        log.warning("ecmwf_forecast_failed", lat=lat, lon=lon, error=str(exc))
+        return None, []
+
+
+async def get_nbm_forecast_high_f(
+    lat: float,
+    lon: float,
+    city_tz: str,
+    session: aiohttp.ClientSession,
+) -> tuple[Optional[float], list[float]]:
+    """
+    Fetch NWS NBM hourly forecast (via NWS gridpoint hourly API).
+    Returns (daily_max_remaining_today, hourly_temps_remaining_today).
+    This is the canonical NBM function; get_forecast_high_f delegates to this.
+    Log event: nbm_forecast
+    """
+    cache_key = f"{lat},{lon}"
+
+    if cache_key not in _forecast_url_cache:
+        try:
+            async with session.get(
+                f"{NWS_BASE}/points/{lat},{lon}",
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as r:
+                r.raise_for_status()
+                data = await r.json()
+            forecast_url = data["properties"]["forecastHourly"]
+            _forecast_url_cache[cache_key] = forecast_url
+        except Exception as exc:
+            log.warning("nws_points_failed", lat=lat, lon=lon, error=str(exc))
+            return None, []
+
+    forecast_url = _forecast_url_cache[cache_key]
+
+    try:
+        async with session.get(forecast_url, timeout=aiohttp.ClientTimeout(total=15)) as r:
+            r.raise_for_status()
+            data = await r.json()
+    except Exception as exc:
+        log.warning("nws_forecast_failed", error=str(exc))
+        return None, []
+
+    tz = pytz.timezone(city_tz)
+    now_local = datetime.now(tz)
+    end_of_day = now_local.replace(hour=23, minute=59, second=59)
+
+    temps_f: list[float] = []
+    for period in data.get("properties", {}).get("periods", []):
+        try:
+            start = datetime.fromisoformat(period["startTime"]).astimezone(tz)
+        except Exception:
+            continue
+        if now_local <= start <= end_of_day:
+            t = period.get("temperature")
+            unit = period.get("temperatureUnit", "F")
+            if t is not None:
+                temps_f.append(t if unit == "F" else t * 9 / 5 + 32)
+
+    if not temps_f:
+        return None, []
+
+    daily_max = max(temps_f)
+    log.info(
+        "nbm_forecast",
+        lat=lat,
+        lon=lon,
+        forecast_f=round(daily_max, 1),
+        hourly_count=len(temps_f),
+    )
+    return daily_max, temps_f
 
 
 async def get_temp_snapshot(
@@ -219,54 +339,8 @@ async def get_forecast_high_f(
     session: aiohttp.ClientSession,
 ) -> Optional[float]:
     """
-    Return the NWS forecast high (°F) for the remainder of today (local time).
-    Uses the NWS gridpoint hourly forecast API.
+    Return the NWS NBM forecast high (°F) for the remainder of today (local time).
+    Backward-compat wrapper around get_nbm_forecast_high_f.
     """
-    cache_key = f"{lat},{lon}"
-
-    if cache_key not in _forecast_url_cache:
-        try:
-            async with session.get(
-                f"{NWS_BASE}/points/{lat},{lon}",
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as r:
-                r.raise_for_status()
-                data = await r.json()
-            forecast_url = data["properties"]["forecastHourly"]
-            _forecast_url_cache[cache_key] = forecast_url
-        except Exception as exc:
-            log.warning("nws_points_failed", lat=lat, lon=lon, error=str(exc))
-            return None
-
-    forecast_url = _forecast_url_cache[cache_key]
-
-    try:
-        async with session.get(forecast_url, timeout=aiohttp.ClientTimeout(total=15)) as r:
-            r.raise_for_status()
-            data = await r.json()
-    except Exception as exc:
-        log.warning("nws_forecast_failed", error=str(exc))
-        return None
-
-    tz = pytz.timezone(city_tz)
-    now_local = datetime.now(tz)
-    end_of_day = now_local.replace(hour=23, minute=59, second=59)
-
-    temps_f = []
-    for period in data.get("properties", {}).get("periods", []):
-        try:
-            start = datetime.fromisoformat(period["startTime"]).astimezone(tz)
-        except Exception:
-            continue
-        if now_local <= start <= end_of_day:
-            t = period.get("temperature")
-            unit = period.get("temperatureUnit", "F")
-            if t is not None:
-                temps_f.append(t if unit == "F" else t * 9 / 5 + 32)
-
-    if not temps_f:
-        return None
-
-    forecast_high = max(temps_f)
-    log.info("forecast_high", lat=lat, lon=lon, forecast_f=round(forecast_high, 1))
-    return forecast_high
+    daily_max, _ = await get_nbm_forecast_high_f(lat, lon, city_tz, session)
+    return daily_max
