@@ -576,8 +576,10 @@ async def run_late_day_no_sweep(city: CityConfig, paper_mode: bool = False) -> N
             confidence=round(best_conf, 3),
         )
 
-        # Bet NO on all brackets except the best one
+        # Bet NO on all brackets except the best one. Place each order exactly
+        # once, collecting the PlacedOrder objects so we can await their fills.
         no_bets = decide_no_bets(best_market, markets)
+        placed_orders = []
         for no_dec in no_bets:
             no_order = await kalshi.place_limit_order(
                 ticker=no_dec.market.ticker,
@@ -585,6 +587,7 @@ async def run_late_day_no_sweep(city: CityConfig, paper_mode: bool = False) -> N
                 price_cents=100 - no_dec.price_cents,
                 quantity=no_dec.quantity,
             )
+            placed_orders.append(no_order)
             log.info(
                 "late_day_no_order",
                 city=city.name,
@@ -595,20 +598,13 @@ async def run_late_day_no_sweep(city: CityConfig, paper_mode: bool = False) -> N
                 paper=paper_mode,
             )
 
-        # Wait for all NO fills
-        if no_bets:
-            no_fill_orders = []
-            async with KalshiClient(paper_mode=paper_mode) as kalshi2:
-                for no_dec in no_bets:
-                    no_fill_orders.append(
-                        await kalshi2.place_limit_order(
-                            ticker=no_dec.market.ticker,
-                            side="no",
-                            price_cents=100 - no_dec.price_cents,
-                            quantity=no_dec.quantity,
-                        )
-                    )
-            log.info("late_day_sweep_done", city=city.name, no_bets_attempted=len(no_bets))
+        # Wait for all NO fills from the orders we already placed above.
+        if placed_orders:
+            await asyncio.gather(*[
+                kalshi.wait_for_fill(o, timeout_seconds=FILL_TIMEOUT_SECONDS)
+                for o in placed_orders
+            ])
+        log.info("late_day_sweep_done", city=city.name, no_bets_placed=len(placed_orders))
 
 
 # ── Condition 3 (unchanged) ──────────────────────────────────────────────────
