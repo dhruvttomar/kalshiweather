@@ -1,0 +1,81 @@
+KATL:
+  city: Atlanta
+  ghcnd_id: USW00013874
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KAUS:
+  city: Austin
+  ghcnd_id: USW00013904
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KBOS:
+  city: Boston
+  ghcnd_id: USW00014739
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KDCA:
+  city: Washington_DC
+  ghcnd_id: USW00013743
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KDEN:
+  city: Denver
+  ghcnd_id: USW00003017
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KDFW:
+  city: Dallas
+  ghcnd_id: USW00003927
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KHOU:
+  city: Houston
+  ghcnd_id: USW00012960
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KJFK:
+  city: NYC
+  ghcnd_id: USW00094789
+  notes: 'RISK: Kalshi NYC settlement may use Central Park (KNYC/USW00094728), not
+    JFK. Verify with Kalshi docs. GHCND: TODO verify.'
+KLAS:
+  city: Las_Vegas
+  ghcnd_id: USW00023169
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KLAX:
+  city: Los_Angeles
+  ghcnd_id: USW00023174
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KMIA:
+  city: Miami
+  ghcnd_id: USW00012839
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KMSP:
+  city: Minneapolis
+  ghcnd_id: USW00014922
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KMSY:
+  city: New_Orleans
+  ghcnd_id: USW00012916
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KOKC:
+  city: Oklahoma_City
+  ghcnd_id: USW00013967
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KORD:
+  city: Chicago
+  ghcnd_id: USW00094846
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KPHL:
+  city: Philadelphia
+  ghcnd_id: USW00013739
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KPHX:
+  city: Phoenix
+  ghcnd_id: USW00023183
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KSAT:
+  city: San_Antonio
+  ghcnd_id: USW00012921
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KSEA:
+  city: Seattle
+  ghcnd_id: USW00024233
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KSFO:
+  city: San_Francisco
+  ghcnd_id: USW00023234
+  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
