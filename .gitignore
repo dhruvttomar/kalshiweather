@@ -1,8 +1,13 @@
 # Credentials — never commit
 .env
+deploy.env
 *.pem
 *.key
 1hourkalshi.txt
+
+# Bot runtime state and price logs (machine-local, may contain position data)
+bot_state.json
+price_log/
 
 # Cached data and results (large, regeneratable)
 data/

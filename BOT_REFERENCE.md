@@ -10,7 +10,18 @@ The edge: a multi-model ensemble (ECMWF, GFS, NBM) combined with intraday METAR 
 
 ## Infrastructure
 
-- **Droplet:** 157.245.87.253 (root / ht4com@CRYPTO)
+Deployment credentials MUST be supplied via environment variables — never inline
+them in this file or any committed source. Set the following in your shell (or a
+local, gitignored `deploy.env` that you `source` before deploying):
+
+```bash
+export DEPLOY_HOST=...   # droplet IP / hostname
+export DEPLOY_USER=root  # ssh user
+# Prefer SSH keys over passwords. If you must use a password, export DEPLOY_PASS
+# and rely on it interactively — do NOT commit it anywhere.
+```
+
+- **Droplet:** `$DEPLOY_USER@$DEPLOY_HOST` (credentials set as env vars; see above)
 - **Code path:** `/root/weatherkalshi/`
 - **Virtualenv:** `/root/weatherkalshi/venv/`
 - **Entry point:** `python run.py` (live mode only — paper mode removed)
@@ -26,18 +37,20 @@ The edge: a multi-model ensemble (ECMWF, GFS, NBM) combined with intraday METAR 
 ## How to Deploy a Change
 
 ```bash
+# Requires $DEPLOY_HOST and $DEPLOY_USER set in your environment (see Infrastructure).
+
 # 1. Copy changed files
-sshpass -p 'ht4com@CRYPTO' scp kalshi_weather_bot/bot.py root@157.245.87.253:/root/weatherkalshi/kalshi_weather_bot/
+scp kalshi_weather_bot/bot.py $DEPLOY_USER@$DEPLOY_HOST:/root/weatherkalshi/kalshi_weather_bot/
 
 # 2. Kill old bot (exit 1 is fine — means it wasn't running)
-sshpass -p 'ht4com@CRYPTO' ssh root@157.245.87.253 'pkill -f "python run.py"'
+ssh $DEPLOY_USER@$DEPLOY_HOST 'pkill -f "python run.py"'
 
 # 3. Start fresh
-sshpass -p 'ht4com@CRYPTO' ssh root@157.245.87.253 \
+ssh $DEPLOY_USER@$DEPLOY_HOST \
   'cd /root/weatherkalshi && nohup /root/weatherkalshi/venv/bin/python run.py >> /root/weatherkalshi/bot.log 2>&1 &'
 
 # 4. Verify
-sshpass -p 'ht4com@CRYPTO' ssh root@157.245.87.253 'tail -20 /root/weatherkalshi/bot.log'
+ssh $DEPLOY_USER@$DEPLOY_HOST 'tail -20 /root/weatherkalshi/bot.log'
 ```
 
 ---
@@ -247,21 +260,21 @@ Note: `BET_SIZE_USD`, `MORNING_BET_SIZE_USD`, and `MORNING_BET_CITIES` have been
 Check today's bets:
 
 ```bash
-sshpass -p 'ht4com@CRYPTO' ssh root@157.245.87.253 \
+ssh $DEPLOY_USER@$DEPLOY_HOST \
   "grep -E 'order_placed|bet_done|no_order_placed|condition3_order|morning_order|monitor_order|late_day_no' /root/weatherkalshi/bot.log | tail -40"
 ```
 
 Check for errors:
 
 ```bash
-sshpass -p 'ht4com@CRYPTO' ssh root@157.245.87.253 \
+ssh $DEPLOY_USER@$DEPLOY_HOST \
   "grep 'error\|warning\|skip' /root/weatherkalshi/bot.log | tail -30"
 ```
 
 Check if bot is running:
 
 ```bash
-sshpass -p 'ht4com@CRYPTO' ssh root@157.245.87.253 'ps aux | grep run.py | grep -v grep'
+ssh $DEPLOY_USER@$DEPLOY_HOST 'ps aux | grep run.py | grep -v grep'
 ```
 
 Check actual settlement outcomes (not METAR — use this for P&L):
