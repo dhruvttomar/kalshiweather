@@ -4,7 +4,7 @@
 
 Bets on Kalshi daily high-temperature prediction markets for 20 US cities. Each day Kalshi lists a ladder of 2°F-wide binary brackets (e.g. 87–88°F, 89–90°F) plus tail markets (<X°F and >X°F). Exactly one bracket resolves YES. Settlement uses the **official NWS Climatological Daily Report** (integer °F) — this is NOT the same as raw METAR readings and can differ by 1–2°F.
 
-The edge: by the city's bet time the daily high is already locked in with high confidence. We observe the NOAA running high, find its bracket, and buy YES at ~30–90¢ for a near-certain $1 payout. We simultaneously bet NO on all other brackets.
+The edge: a multi-model ensemble (ECMWF, GFS, NBM) combined with intraday METAR observations and market-implied prices gives a reliable bracket confidence score. Bets are sized and timed based on that score throughout the day.
 
 ---
 
@@ -13,12 +13,12 @@ The edge: by the city's bet time the daily high is already locked in with high c
 - **Droplet:** 157.245.87.253 (root / ht4com@CRYPTO)
 - **Code path:** `/root/weatherkalshi/`
 - **Virtualenv:** `/root/weatherkalshi/venv/`
-- **Entry point:** `python run.py` (live) or `python run.py --paper`
+- **Entry point:** `python run.py` (live mode only — paper mode removed)
 - **Logs:** `/root/weatherkalshi/bot.log` (JSON lines via structlog)
 - **Price data logs:** `/root/weatherkalshi/price_log/{date}.jsonl` (every 15 min)
 - **GitHub:** github.com/dhruvttomar/kalshiweather
 - **Deployment:** Manual — copy files with `scp`, restart `python run.py` in nohup
-- **No systemd service** — bot must be manually restarted each day (it shuts down at 23:59 UTC)
+- **No systemd service** — bot must be manually restarted each day (it shuts down at 02:00 UTC next day)
 - **Env vars:** `/root/weatherkalshi/.env` — `KALSHI_API_KEY_ID`, `KALSHI_KEY_PATH`
 
 ---
@@ -46,12 +46,13 @@ sshpass -p 'ht4com@CRYPTO' ssh root@157.245.87.253 'tail -20 /root/weatherkalshi
 
 ```
 kalshi_weather_bot/
-  config.py         — city configs (tickers, stations, bet hours, tiers)
-  bot.py            — scheduler, bet flow, condition 3 sweep, price logger
+  config.py         — city configs (tickers, stations, tiers, confidence thresholds)
+  bot.py            — scheduler, all strategy functions, condition 3 sweep, price logger
+  confidence.py     — multi-model bracket confidence scorer (0.0–1.0)
   strategy.py       — decide() YES bet, decide_no_bets() NO bets
   kalshi_client.py  — RSA-PSS auth, market fetch, order placement, fill polling
-  weather_client.py — NWS METAR observed high, trend, snapshot; GFS/NWS forecast
-run.py              — entry point, --paper and --test flags
+  weather_client.py — NWS METAR observed high, trend, snapshot; ECMWF/GFS/NBM forecasts
+run.py              — entry point (live only)
 condition4_backtest_v5.py  — best backtest for Condition 4 strategy (bracket-specific model)
 summer_backtest.py  — original Tier 1/2 win-rate backtest
 ```
@@ -60,84 +61,135 @@ summer_backtest.py  — original Tier 1/2 win-rate backtest
 
 ## City Configuration
 
-| City          | Tier | Bet Time (local) | Series Ticker | NOAA Station |
-| ------------- | ---- | ---------------- | ------------- | ------------ |
-| San Antonio   | 1    | 18:00 CDT        | KXHIGHTSATX   | KSAT         |
-| Houston       | 1    | 18:00 CDT        | KXHIGHTHOU    | KHOU         |
-| Las Vegas     | 1    | 14:00 PDT        | KXHIGHTLV     | KLAS         |
-| Atlanta       | 1    | 14:00 EDT        | KXHIGHTATL    | KATL         |
-| Denver        | 1    | 14:00 MDT        | KXHIGHTEMPDEN | KDEN         |
-| Phoenix       | 1    | 15:00 MST        | KXHIGHTPHX    | KPHX         |
-| Austin        | 1    | 15:00 CDT        | KXHIGHAUS     | KAUS         |
-| Seattle       | 2    | 18:00 PDT        | KXHIGHTSEA    | KSEA         |
-| Miami         | 2    | 16:00 EDT        | KXHIGHMIA     | KMIA         |
-| Boston        | 2    | 16:00 EDT        | KXHIGHTBOS    | KBOS         |
-| Dallas        | 2    | 16:00 CDT        | KXHIGHTDAL    | KDFW         |
-| Minneapolis   | 2    | 16:00 CDT        | KXHIGHTMIN    | KMSP         |
-| LA            | 2    | 18:00 PDT        | KXHIGHLAX     | KLAX         |
-| San Francisco | 2    | 18:00 PDT        | KXHIGHTSFO    | KSFO         |
-| New Orleans   | 2    | 16:00 CDT        | KXHIGHTNOLA   | KMSY         |
-| Oklahoma City | 2    | 17:00 CDT        | KXHIGHTOKC    | KOKC         |
-| Philadelphia  | 2    | 16:00 EDT        | KXHIGHPHIL    | KPHL         |
-| Chicago       | 2    | 17:00 CDT        | KXHIGHCHI     | KORD         |
-| NYC           | 2    | 17:00 EDT        | KXHIGHNY      | KJFK         |
-| Washington DC | 2    | 17:00 EDT        | KXHIGHTDC     | KDCA         |
+| City          | Tier | Series Ticker | NOAA Station | Timezone          |
+| ------------- | ---- | ------------- | ------------ | ----------------- |
+| San Antonio   | 1    | KXHIGHTSATX   | KSAT         | America/Chicago   |
+| Houston       | 1    | KXHIGHTHOU    | KHOU         | America/Chicago   |
+| Las Vegas     | 1    | KXHIGHTLV     | KLAS         | America/Los_Angeles |
+| Atlanta       | 1    | KXHIGHTATL    | KATL         | America/New_York  |
+| Denver        | 1    | KXHIGHTEMPDEN | KDEN         | America/Denver    |
+| Phoenix       | 1    | KXHIGHTPHX    | KPHX         | America/Phoenix   |
+| Austin        | 1    | KXHIGHAUS     | KAUS         | America/Chicago   |
+| Seattle       | 2    | KXHIGHTSEA    | KSEA         | America/Los_Angeles |
+| Miami         | 2    | KXHIGHMIA     | KMIA         | America/New_York  |
+| Boston        | 2    | KXHIGHTBOS    | KBOS         | America/New_York  |
+| Dallas        | 2    | KXHIGHTDAL    | KDFW         | America/Chicago   |
+| Minneapolis   | 2    | KXHIGHTMIN    | KMSP         | America/Chicago   |
+| LA            | 2    | KXHIGHLAX     | KLAX         | America/Los_Angeles |
+| San Francisco | 2    | KXHIGHTSFO    | KSFO         | America/Los_Angeles |
+| New Orleans   | 2    | KXHIGHTNOLA   | KMSY         | America/Chicago   |
+| Oklahoma City | 2    | KXHIGHTOKC    | KOKC         | America/Chicago   |
+| Philadelphia  | 2    | KXHIGHPHIL    | KPHL         | America/New_York  |
+| Chicago       | 2    | KXHIGHCHI     | KORD         | America/Chicago   |
+| NYC           | 2    | KXHIGHNY      | KJFK         | America/New_York  |
+| Washington DC | 2    | KXHIGHTDC     | KDCA         | America/New_York  |
 
-**Seattle, LA, San Francisco bet at 18:00 local** — coastal marine heating peaks 4–6pm; 16:00 fires before the daily high is set.
-
-**Morning bets (09:00 local):** Austin, Oklahoma City, Las Vegas, LA — use NWS hourly forecast (GFS fallback), `MORNING_BET_SIZE_USD = $5`.
+Note: `bet_hour_local` field removed — timing is now handled by the strategy schedule, not per-city config.
 
 ---
 
-## Betting Logic (config.py)
+## How the Confidence Score Works
 
-| Parameter                | Value  | Meaning                                        |
-| ------------------------ | ------ | ---------------------------------------------- |
-| BET_SIZE_USD             | $2.00  | Per city per day                               |
-| MORNING_BET_SIZE_USD     | $5.00  | Morning GFS forecast bets                      |
-| MIN_YES_BUY_CENTS        | 10¢   | Skip if market prices YES below this           |
-| MAX_YES_BUY_CENTS        | 94¢   | Won't pay more than this for YES               |
-| MAX_NO_BUY_CENTS         | 97¢   | Won't pay more than this for NO                |
-| PASSIVE_LIMIT_CENTS      | 90¢   | Post limit when no live ask exists             |
-| CONDITION3_MIN_YES_CENTS | 85¢   | Condition 3 confidence threshold               |
-| FILL_TIMEOUT_SECONDS     | 300    | Cancel unfilled orders after 5 min             |
-| BOUNDARY_BUFFER_F        | 0.6°F | Skip bet if temp within 0.6°F of bracket edge |
+Module: `kalshi_weather_bot/confidence.py` — `compute_bracket_confidence()`
+
+Each bracket gets a score from 0.0 to 1.0 combining five signals:
+
+| Signal       | Weight | Notes                                                                 |
+| ------------ | ------ | --------------------------------------------------------------------- |
+| ECMWF IFS    | 0.30   | ECMWF global model from Open-Meteo (most accurate globally)           |
+| NBM          | 0.25   | NWS National Blend of Models (US-optimized, hourly)                   |
+| METAR high   | 0.20   | Running observed high from NOAA station (zeroed before 12:00 local)   |
+| GFS          | 0.15   | GFS seamless from Open-Meteo (fast updates)                           |
+| Market-implied | 0.10 | YES ask price as fraction (e.g. 45¢ → 0.45)                         |
+
+**Decay function:** each model's contribution = `exp(-(dist²) / (2 × 1.5²))` where dist is the distance (°F) from the bracket center. A forecast exactly at bracket center scores 1.0; 1.5°F away scores ~0.61; 3°F away scores ~0.14.
+
+**METAR weight:** zeroed before 12:00 local (no meaningful running high yet). Its weight is redistributed proportionally to the other four signals.
+
+**Bet sizing from confidence:**
+- ≥ 0.95 → $5 bet
+- ≥ 0.90 → $2 bet
+- ≥ 0.85 → $1 bet
+- < 0.85 → no bet
 
 ---
 
 ## Conditions / Strategies
 
-### Condition 1 & 2 (Main Bets)
+### Morning Convergence (09:00 local, all cities)
 
-- Fires at each city's `bet_hour_local`
-- Fetches NOAA running high for the day
-- **Forecast skip:** always checks NWS hourly forecast; if `forecast_high > observed_high + 2.0°F`, skips the bet (temp hasn't peaked yet) regardless of trend
-- Finds the bracket containing the running high, bets YES
-- Simultaneously bets NO on every other bracket (`decide_no_bets`)
-- Skips if within 0.6°F of a bracket boundary
+- Fetches ECMWF, GFS, and NBM forecasts in parallel
+- Computes spread = max(forecasts) − min(forecasts) among available models
+- If fewer than 2 models available: skip
+- If spread > 1.5°F: skip (models disagree too much for a morning bet)
+- Finds the bracket containing the consensus (mean of available forecasts)
+- If YES ask > 50¢: skip (market is uncertain, no edge)
+- Bet size: $5 if spread ≤ 1.0°F, else $2
+- Does NOT place NO bets (morning uncertainty too high for NO positions)
 
-### NO Bets
+### Continuous Monitor (every 30 min, 13:00–20:00 local, all cities)
 
-- Placed on all brackets except the YES bracket
-- `no_ask_dollars` is derived as `1.0 - yes_bid_dollars` when the API omits it (common)
-- Skip conditions: ask < 10¢ (too cheap, near-certain loser), ask > 97¢ (near-certain winner, no edge)
-- Threshold comparison uses **integer cents** to avoid float precision bugs (e.g. `1.0 - 0.03` can produce `0.97000001`)
+- Fetches METAR snapshot + multi-model forecasts (cached up to 6 hours)
+- Scores every bracket using `compute_bracket_confidence()`
+- If best bracket confidence < 0.85: no bet
+- If already positioned in that bracket: skip
+- If YES ask > 99¢: skip
+- Places YES bet sized by confidence tier
+- Places NO bets on brackets with confidence ≤ 0.05
+- After fill: triggers Post-Fill Rotation as a background task
 
-### Condition 3 (Evening Sweep)
+### Post-Fill Rotation (event-triggered, up to 10 min after YES fill)
 
-- Runs at **21:00 local** for each timezone
-- Scans all cities in that timezone
-- Buys YES on whichever bracket the market has already priced ≥85¢ (market confidence signal)
-- Max price 94¢
+- Polls every 60 seconds for up to 10 minutes
+- If YES bid on held bracket drops by > 30¢ from fill price:
+  - If another bracket has confidence ≥ 0.85: rotate (exit + enter new bracket)
+  - Else if held bracket confidence < 0.50: exit position (take the loss)
+- After 10 minutes: hold the position regardless
 
-### Condition 4 (Future / Research Phase)
+### Late Day NO Sweep (19:00 local, all cities)
 
-- Intraday buy-low/sell-high exploiting Kalshi market pricing lag (~1 hour behind METAR)
-- When temp makes a new hourly high, market hasn't priced the new running high yet
-- Entry: `fair_price[bracket, H] - market_price[bracket, H-1] >= gap_threshold`
-- Exit: sell 1 hour later when market catches up, or stop-loss at 2¢ if bracket breaks
-- Backtest (v5, bracket-specific model): ~$3,100–3,320/summer across 20 cities at 10¢ gap
-- Price logger runs every 15 min to `/root/weatherkalshi/price_log/` to validate the lag assumption in production before deploying
+- Checks if running high appears locked in (high_set_hour ≥ 2 hours before 19:00)
+- If not locked: skip
+- Scores all brackets via confidence scorer
+- Places NO bets on every bracket except the highest-confidence one
+- Uses `decide_no_bets()` pricing logic
+
+### Condition 3 (21:00 local, per timezone, unchanged)
+
+- Scans all cities in the firing timezone
+- Buys YES on whichever bracket the market has priced ≥ 85¢ (market confidence signal)
+- Max YES price: 99¢
+- Bet size: BASE_BET_SIZE_USD ($1)
+
+### Condition 4 (research/logging only, unchanged)
+
+- Price logger runs every 15 min to `/root/weatherkalshi/price_log/`
+- Logs METAR running high + all Kalshi bracket prices for every city in the 10:00–20:59 window
+- Purpose: validate the ~1-hour pricing lag assumption before deploying live Condition 4 trades
+- Backtest (v5): ~$3,100–3,320/summer across 20 cities at 10¢ gap threshold
+
+---
+
+## Config Parameters
+
+| Parameter                    | Value  | Meaning                                            |
+| ---------------------------- | ------ | -------------------------------------------------- |
+| BASE_BET_SIZE_USD            | $1.00  | Base bet (Condition 3, NO bets)                    |
+| CONFIDENCE_THRESHOLD_HIGH    | 0.95   | Confidence needed for $5 YES bet                   |
+| CONFIDENCE_THRESHOLD_MED     | 0.90   | Confidence needed for $2 YES bet                   |
+| CONFIDENCE_THRESHOLD_LOW     | 0.85   | Minimum confidence to bet at all ($1)              |
+| MORNING_CONVERGENCE_SPREAD_F | 1.5°F  | Max model spread for morning bet                   |
+| MORNING_MAX_YES_CENTS        | 50¢    | Max YES ask for morning convergence bet            |
+| POST_FILL_ROTATION_DROP_CENTS | 30¢   | YES bid drop (from fill) that triggers rotation    |
+| POST_FILL_MIN_CONFIDENCE     | 0.50   | Exit position if held bracket falls below this     |
+| MIN_YES_BUY_CENTS            | 10¢    | Skip if market prices YES below this               |
+| MAX_YES_BUY_CENTS            | 99¢    | Ceiling when crossing NO asks with no YES ask      |
+| MAX_NO_BUY_CENTS             | 97¢    | Won't pay more than this for NO                    |
+| CONDITION3_MIN_YES_CENTS     | 85¢    | Condition 3 confidence threshold                   |
+| FILL_TIMEOUT_SECONDS         | 300    | Cancel unfilled orders after 5 min                 |
+| FORECAST_CACHE_TTL_SECONDS   | 21600  | 6-hour forecast cache TTL                          |
+
+Note: `BET_SIZE_USD`, `MORNING_BET_SIZE_USD`, and `MORNING_BET_CITIES` have been removed. `bet_hour_local` removed from CityConfig.
 
 ---
 
@@ -168,8 +220,8 @@ summer_backtest.py  — original Tier 1/2 win-rate backtest
 
 | Issue                                                                                 | Status | Fix                                                               |
 | ------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------- |
-| SA/HOU bet_hour was 14:00 CDT (too early, temp still rising)                          | Fixed  | Moved to 18:00 CDT                                                |
-| Seattle/LA/SF bet at 16:00 PDT (coastal heating peaks 4–6pm)                         | Fixed  | Moved to 18:00 PDT                                                |
+| SA/HOU bet_hour was 14:00 CDT (too early, temp still rising)                          | Fixed  | Moved to 18:00 CDT (now handled by Continuous Monitor timing)     |
+| Seattle/LA/SF bet at 16:00 PDT (coastal heating peaks 4–6pm)                         | Fixed  | Now handled by Continuous Monitor running 13:00–20:00             |
 | Forecast skip only triggered when trend=="rising" — missed "flat but still rising"   | Fixed  | Always apply forecast check                                       |
 | `no_ask_dollars` was None for most markets → nearly all NO bets skipped            | Fixed  | Derive from `1.0 - yes_bid_dollars`                             |
 | Float comparison `ask > MAX_NO_BUY_CENTS / 100` fired incorrectly at exact boundary | Fixed  | Use integer `ask_cents > MAX_NO_BUY_CENTS`                      |
@@ -196,7 +248,7 @@ Check today's bets:
 
 ```bash
 sshpass -p 'ht4com@CRYPTO' ssh root@157.245.87.253 \
-  "grep -E 'order_placed|city_bet_done|no_order_placed|condition3_order' /root/weatherkalshi/bot.log | tail -40"
+  "grep -E 'order_placed|bet_done|no_order_placed|condition3_order|morning_order|monitor_order|late_day_no' /root/weatherkalshi/bot.log | tail -40"
 ```
 
 Check for errors:
