@@ -21,6 +21,21 @@ log = structlog.get_logger()
 API_BASE = "https://api.elections.kalshi.com/trade-api/v2"
 RETRYABLE = {429, 500, 502, 503, 504}
 
+# Cache loaded RSA private keys by PEM path so we don't re-read/parse the file
+# on every KalshiClient instantiation (one client is created per job per city).
+_key_cache: dict = {}
+
+
+def _load_private_key(key_path: str):
+    """Load and cache an RSA private key from a PEM file path."""
+    cached = _key_cache.get(key_path)
+    if cached is not None:
+        return cached
+    with open(key_path, "rb") as f:
+        key = serialization.load_pem_private_key(f.read(), password=None)
+    _key_cache[key_path] = key
+    return key
+
 
 @dataclass
 class KalshiMarket:
@@ -67,8 +82,8 @@ class KalshiClient:
 
         key_id = os.environ["KALSHI_API_KEY_ID"]
         key_path = os.environ["KALSHI_KEY_PATH"]
-        with open(key_path, "rb") as f:
-            self._private_key = serialization.load_pem_private_key(f.read(), password=None)
+        # Cached so repeated client construction doesn't re-read/parse the PEM.
+        self._private_key = _load_private_key(key_path)
         self._key_id = key_id
 
     async def __aenter__(self) -> "KalshiClient":
