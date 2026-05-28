@@ -25,7 +25,10 @@ from typing import Optional
 
 import structlog
 
-from .config import BET_SIZE_USD, MAX_NO_BUY_CENTS, MAX_YES_BUY_CENTS, MIN_YES_BUY_CENTS, PASSIVE_LIMIT_CENTS
+from .config import BASE_BET_SIZE_USD, MAX_NO_BUY_CENTS, MAX_YES_BUY_CENTS, MIN_YES_BUY_CENTS
+
+# Backward-compat alias used by decide() default argument
+BET_SIZE_USD = BASE_BET_SIZE_USD
 from .kalshi_client import KalshiMarket
 
 log = structlog.get_logger()
@@ -115,7 +118,7 @@ def decide(
     else:
         bracket_label = f"{int(market.floor_strike)}–{int(market.cap_strike)}°F"
 
-    # Pricing: use live ask if reasonable, else post a passive limit
+    # Pricing: always act as a taker — never post passive limits
     ask = market.yes_ask_dollars
     ask_cents = round(ask * 100) if ask is not None else None
 
@@ -130,12 +133,19 @@ def decide(
         )
         return None
 
-    if ask is not None and ask <= MAX_YES_BUY_CENTS / 100:
+    if ask is not None:
+        # Always take the live YES ask, even if it's near 100¢ — high ask means certainty
         price_cents = ask_cents
         reason = f"took live YES ask {ask:.2f}"
+    elif market.no_ask_dollars is not None:
+        # No YES ask: cross the NO side for immediate fill
+        no_ask_cents = round(market.no_ask_dollars * 100)
+        price_cents = min(100 - no_ask_cents, MAX_YES_BUY_CENTS)
+        reason = f"no YES ask — crossed NO ask {market.no_ask_dollars:.2f} → YES at {price_cents}¢"
     else:
-        price_cents = PASSIVE_LIMIT_CENTS
-        reason = f"no live ask — passive limit at {PASSIVE_LIMIT_CENTS}¢"
+        # No asks on either side: post aggressive limit
+        price_cents = MAX_YES_BUY_CENTS
+        reason = f"no asks — aggressive limit at {MAX_YES_BUY_CENTS}¢"
 
     quantity = max(1, int(bet_size_usd / (price_cents / 100)))
 
@@ -193,16 +203,21 @@ def decide_no_bets(
         else:
             bracket_label = f"{int(market.floor_strike)}–{int(market.cap_strike)}°F"
 
-        if ask is None:
-            log.info("no_bet_skip_no_ask", ticker=market.ticker)
-            continue
-
         if ask_cents is not None and ask_cents > MAX_NO_BUY_CENTS:
             log.info("no_bet_skip_too_expensive", ticker=market.ticker, no_ask_cents=ask_cents)
             continue
 
-        price_cents = ask_cents
-        reason = f"took live NO ask {ask:.2f}"
+        if ask is not None:
+            price_cents = ask_cents
+            reason = f"took live NO ask {ask:.2f}"
+        elif market.yes_bid_dollars is not None:
+            # No NO ask: cross the YES bid for immediate fill
+            yes_bid_cents = round(market.yes_bid_dollars * 100)
+            price_cents = 100 - yes_bid_cents
+            reason = f"no NO ask — crossed YES bid {market.yes_bid_dollars:.2f} → NO at {price_cents}¢"
+        else:
+            log.info("no_bet_skip_no_liquidity", ticker=market.ticker)
+            continue
 
         quantity = max(1, int(bet_size_usd / (price_cents / 100)))
 
