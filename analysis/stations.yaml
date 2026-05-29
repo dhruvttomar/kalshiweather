@@ -11,7 +11,7 @@ KBOS:
   ghcnd_id: USW00014739
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
 KDCA:
-  city: Washington_DC
+  city: Washington DC
   ghcnd_id: USW00013743
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
 KDEN:
@@ -26,19 +26,19 @@ KHOU:
   city: Houston
   ghcnd_id: USW00012960
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
-KJFK:
-  city: NYC
-  ghcnd_id: USW00094789
-  notes: 'RISK: Kalshi NYC settlement may use Central Park (KNYC/USW00094728), not
-    JFK. Verify with Kalshi docs. GHCND: TODO verify.'
 KLAS:
-  city: Las_Vegas
+  city: Las Vegas
   ghcnd_id: USW00023169
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
 KLAX:
-  city: Los_Angeles
+  city: LA
   ghcnd_id: USW00023174
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KMDW:
+  city: Chicago
+  ghcnd_id: USW00094847
+  notes: Kalshi Chicago settles on Chicago Midway (confirmed via API). KMDW is the
+    correct station. Previously incorrectly set to KORD.
 KMIA:
   city: Miami
   ghcnd_id: USW00012839
@@ -48,16 +48,17 @@ KMSP:
   ghcnd_id: USW00014922
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
 KMSY:
-  city: New_Orleans
+  city: New Orleans
   ghcnd_id: USW00012916
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
+KNYC:
+  city: NYC
+  ghcnd_id: USW00094728
+  notes: 'Kalshi NYC settles on Central Park (confirmed via API). KNYC is the correct
+    station. GHCND: USW00094728.'
 KOKC:
-  city: Oklahoma_City
+  city: Oklahoma City
   ghcnd_id: USW00013967
-  notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
-KORD:
-  city: Chicago
-  ghcnd_id: USW00094846
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
 KPHL:
   city: Philadelphia
@@ -68,7 +69,7 @@ KPHX:
   ghcnd_id: USW00023183
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
 KSAT:
-  city: San_Antonio
+  city: San Antonio
   ghcnd_id: USW00012921
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
 KSEA:
@@ -76,6 +77,6 @@ KSEA:
   ghcnd_id: USW00024233
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'
 KSFO:
-  city: San_Francisco
+  city: San Francisco
   ghcnd_id: USW00023234
   notes: 'TODO: verify GHCND ID; see https://www.ncei.noaa.gov/access/search/data-search/daily-summaries'

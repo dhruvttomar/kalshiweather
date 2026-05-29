@@ -22,6 +22,8 @@ class CityConfig:
     lat: float = 0.0           # latitude (used for NWS forecast)
     lon: float = 0.0           # longitude
     boundary_buffer_f: float = 0.6  # skip if observed high is this close to a bracket edge (°F)
+    metar_offset_f: float = 0.0  # METAR-to-CDR correction: add to METAR reading before bracket matching
+    # TODO: calibrate per-city from historical METAR vs NWS CDR divergence
 
 
 CITIES: list[CityConfig] = [
@@ -30,7 +32,7 @@ CITIES: list[CityConfig] = [
     CityConfig("Houston",     1, "KXHIGHTHOU",  "KHOU", "America/Chicago",    29.65, -95.28),
     CityConfig("Las Vegas",   1, "KXHIGHTLV",   "KLAS", "America/Los_Angeles",36.08, -115.15),
     CityConfig("Atlanta",     1, "KXHIGHTATL",  "KATL", "America/New_York",   33.64, -84.43),
-    CityConfig("Denver",      1, "KXHIGHTEMPDEN","KDEN","America/Denver",      39.86, -104.67),
+    CityConfig("Denver",      1, "KXHIGHDEN",    "KDEN","America/Denver",      39.86, -104.67),
     CityConfig("Phoenix",     1, "KXHIGHTPHX",  "KPHX", "America/Phoenix",   33.43, -112.01),
     CityConfig("Austin",      1, "KXHIGHAUS",   "KAUS", "America/Chicago",   30.19, -97.67),
 
@@ -45,8 +47,8 @@ CITIES: list[CityConfig] = [
     CityConfig("New Orleans",   2, "KXHIGHTNOLA",  "KMSY", "America/Chicago",    29.99,  -90.26),
     CityConfig("Oklahoma City", 2, "KXHIGHTOKC",   "KOKC", "America/Chicago",    35.39,  -97.60),
     CityConfig("Philadelphia",  2, "KXHIGHPHIL",   "KPHL", "America/New_York",   39.87,  -75.24),
-    CityConfig("Chicago",       2, "KXHIGHCHI",    "KORD", "America/Chicago",    41.98,  -87.91),
-    CityConfig("NYC",           2, "KXHIGHNY",     "KJFK", "America/New_York",   40.64,  -73.78),
+    CityConfig("Chicago",       2, "KXHIGHCHI",    "KMDW", "America/Chicago",    41.78,  -87.75),  # Kalshi settles on Midway (KMDW), not O'Hare
+    CityConfig("NYC",           2, "KXHIGHNY",     "KNYC", "America/New_York",   40.64,  -73.78),
     CityConfig("Washington DC", 2, "KXHIGHTDC",    "KDCA", "America/New_York",   38.85,  -77.04),
 ]
 
@@ -77,7 +79,7 @@ POST_FILL_MIN_CONFIDENCE = 0.50
 
 # Condition 3: at 21:00 local, buy YES on any bracket the market has already
 # priced above this threshold — market confidence signal, not weather signal
-CONDITION3_MIN_YES_CENTS = 85  # only act when market is ≥85% confident
+CONDITION3_MIN_YES_CENTS = 93  # only act when market is ≥93% confident
 
 # How long to wait for a limit order to fill before cancelling (seconds)
 FILL_TIMEOUT_SECONDS = 300  # 5 minutes
