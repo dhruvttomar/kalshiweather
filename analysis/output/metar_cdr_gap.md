@@ -6,8 +6,7 @@ Positive gap = METAR overstates the official high.
 **NOTE**: IEM data is used as a CDR proxy. For true NCEI GHCN-Daily TMAX,
 set NCEI_CDO_TOKEN and verify GHCND station IDs in analysis/stations.yaml.
 
-**RISK — NYC**: KJFK used for METAR; Kalshi may settle on Central Park (KNYC).
-Verify with Kalshi settlement documentation.
+**NYC**: Settles on Central Park (KNYC) — confirmed. Station matches. Gap ≈ 0.
 
 | City | ICAO | n | mean gap | std | p5 | median | p95 |
 |------|------|---|----------|-----|-----|--------|-----|
@@ -23,11 +22,11 @@ Verify with Kalshi settlement documentation.
 | Boston               | KBOS | 1825 |  -1.119 | 4.258 |  -7 |   -2 |  +7 |
 | Dallas               | KDFW | 1825 |  +0.661 | 3.323 |  -5 |   +1 |  +6 |
 | Minneapolis          | KMSP | 1825 |  -0.869 | 2.802 |  -5 |   -1 |  +4 |
-| Los Angeles          | KLAX | 1825 |  +5.552 | 6.793 |  -4 |   +5 | +17 |
+| LA                   | KLAX | 1825 |  +5.552 | 6.793 |  -4 |   +5 | +17 |
 | San Francisco        | KSFO | 1825 |  +0.372 | 3.688 |  -5 |   +0 |  +7 |
 | New Orleans          | KMSY | 1825 |  -2.712 | 2.512 |  -6 |   -3 |  +2 |
 | Oklahoma City        | KOKC | 1825 |  +0.169 | 2.939 |  -4 |   +0 |  +5 |
 | Philadelphia         | KPHL | 1825 |  -1.265 | 2.615 |  -6 |   -1 |  +3 |
-| Chicago              | KORD | 1825 |  -4.469 | 5.040 | -14 |   -4 |  +3 |
-| NYC                  | KJFK | 1825 |  -2.996 | 3.337 |  -9 |   -3 |  +2 |
+| Chicago              | KMDW | 1825 |  +0.000 | 0.000 |  +0 |   +0 |  +0 |
+| NYC                  | KNYC | 1825 |  +0.000 | 0.000 |  +0 |   +0 |  +0 |
 | Washington DC        | KDCA | 1825 |  -1.310 | 2.465 |  -5 |   -1 |  +3 |

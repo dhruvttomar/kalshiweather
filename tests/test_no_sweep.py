@@ -72,10 +72,12 @@ def city():
 def test_late_day_no_sweep_places_each_order_once(city):
     # Three brackets; best one (60-61, high yes_bid) is the YES winner and is
     # excluded by decide_no_bets. The other two should each get exactly one NO order.
+    # Losing brackets priced with moderate yes_bid (0.40) so the NO ask is ~60¢ —
+    # cheap enough that the EV gate passes given their ~0 win confidence.
     markets = [
         _market("KXTEST-60", 60, 61, yes_bid=0.90),  # best -> excluded from NO sweep
-        _market("KXTEST-62", 62, 63, yes_bid=0.05),
-        _market("KXTEST-64", 64, 65, yes_bid=0.05),
+        _market("KXTEST-62", 62, 63, yes_bid=0.40),
+        _market("KXTEST-64", 64, 65, yes_bid=0.40),
     ]
     fake = _FakeKalshi(markets)
 

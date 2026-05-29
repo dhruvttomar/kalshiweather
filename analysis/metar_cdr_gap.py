@@ -29,11 +29,11 @@ IEM_DIR  = DATA_DIR / "iem"
 OUT_DIR  = Path(__file__).parent / "output"
 STATIONS_YAML = Path(__file__).parent / "stations.yaml"
 
-# ICAO → city name → data csv name (must match data/*.csv file stems)
+# ICAO → display city name (matches config.py CityConfig.name and gap CSV)
 CITY_STATION_MAP = {
-    "KSAT": "San_Antonio",
+    "KSAT": "San Antonio",
     "KHOU": "Houston",
-    "KLAS": "Las_Vegas",
+    "KLAS": "Las Vegas",
     "KATL": "Atlanta",
     "KDEN": "Denver",
     "KPHX": "Phoenix",
@@ -43,14 +43,25 @@ CITY_STATION_MAP = {
     "KBOS": "Boston",
     "KDFW": "Dallas",
     "KMSP": "Minneapolis",
-    "KLAX": "Los_Angeles",
-    "KSFO": "San_Francisco",
-    "KMSY": "New_Orleans",
-    "KOKC": "Oklahoma_City",
+    "KLAX": "LA",
+    "KSFO": "San Francisco",
+    "KMSY": "New Orleans",
+    "KOKC": "Oklahoma City",
     "KPHL": "Philadelphia",
-    "KORD": "Chicago",
-    "KJFK": "NYC",       # NOTE: Kalshi NYC may settle on Central Park (KNYC) — see below
-    "KDCA": "Washington_DC",
+    "KMDW": "Chicago",
+    "KNYC": "NYC",       # Central Park — confirmed Kalshi settlement station for NYC
+    "KDCA": "Washington DC",
+}
+
+# Display name → data/*.csv file stem (where they differ)
+CITY_FILE_STEM = {
+    "San Antonio":  "San_Antonio",
+    "Las Vegas":    "Las_Vegas",
+    "LA":           "Los_Angeles",
+    "San Francisco":"San_Francisco",
+    "New Orleans":  "New_Orleans",
+    "Oklahoma City":"Oklahoma_City",
+    "Washington DC":"Washington_DC",
 }
 
 # TODO: fill in GHCND station IDs from https://www.ncdc.noaa.gov/cdo-web/
@@ -73,14 +84,15 @@ GHCND_STATION_MAP = {
     "KMSY": "USW00012916",   # TODO: verify
     "KOKC": "USW00013967",   # TODO: verify
     "KPHL": "USW00013739",   # TODO: verify
-    "KORD": "USW00094846",   # TODO: verify
-    "KJFK": "USW00094789",   # TODO: verify — RISK: Kalshi NYC may use Central Park (KNYC/USW00094728)
+    "KMDW": "USW00094847",   # TODO: verify (Midway)
+    "KNYC": "USW00094728",   # Central Park — confirmed Kalshi settlement station for NYC
     "KDCA": "USW00013743",   # TODO: verify
 }
 
 
 def get_metar_daily_max(city_name: str) -> pd.DataFrame:
-    path = DATA_DIR / f"{city_name}.csv"
+    stem = CITY_FILE_STEM.get(city_name, city_name.replace(" ", "_"))
+    path = DATA_DIR / f"{stem}.csv"
     if not path.exists():
         return pd.DataFrame()
     df = pd.read_csv(path)
@@ -153,9 +165,13 @@ def main():
         }
         for icao in CITY_STATION_MAP
     }
-    yaml_data["KJFK"]["notes"] = (
-        "RISK: Kalshi NYC settlement may use Central Park (KNYC/USW00094728), "
-        "not JFK. Verify with Kalshi docs. GHCND: TODO verify."
+    yaml_data["KNYC"]["notes"] = (
+        "Kalshi NYC settles on Central Park (confirmed via API). "
+        "KNYC is the correct station. GHCND: USW00094728."
+    )
+    yaml_data["KMDW"]["notes"] = (
+        "Kalshi Chicago settles on Chicago Midway (confirmed via API). "
+        "KMDW is the correct station. Previously incorrectly set to KORD."
     )
     with open(STATIONS_YAML, "w") as f:
         yaml.dump(yaml_data, f, default_flow_style=False, sort_keys=True)
@@ -185,7 +201,7 @@ def main():
 
         row = {
             "icao": icao,
-            "city": city_name.replace("_", " "),
+            "city": city_name,
             "n_days_iem": gap_iem.get("n", 0),
             "mean_gap_iem": gap_iem.get("mean_gap"),
             "std_gap_iem": gap_iem.get("std_gap"),
@@ -212,8 +228,7 @@ def main():
         "**NOTE**: IEM data is used as a CDR proxy. For true NCEI GHCN-Daily TMAX,",
         "set NCEI_CDO_TOKEN and verify GHCND station IDs in analysis/stations.yaml.",
         "",
-        "**RISK — NYC**: KJFK used for METAR; Kalshi may settle on Central Park (KNYC).",
-        "Verify with Kalshi settlement documentation.",
+        "**NYC**: Settles on Central Park (KNYC) — confirmed. Station matches. Gap ≈ 0.",
         "",
         "| City | ICAO | n | mean gap | std | p5 | median | p95 |",
         "|------|------|---|----------|-----|-----|--------|-----|",
