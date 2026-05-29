@@ -1102,6 +1102,84 @@ async def run_condition4(city: CityConfig, paper_mode: bool = False) -> None:
         )
 
 
+async def run_condition4_settlement_check(paper_mode: bool = False) -> None:
+    """Append realized P&L to yesterday's Condition 4 decision log.
+
+    For each decision that hasn't been settled yet, fetch the market result and
+    record theoretical P&L (these are shadow trades, so P&L is hypothetical):
+      result == "yes" -> contracts * (100 - yes_ask_cents)
+      result == "no"  -> -contracts * yes_ask_cents
+    Markets still open are left unsettled and retried on the next run.
+    """
+    yesterday_suffix = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%y%b%d").upper()
+    log_path = CONDITION4_DECISIONS_DIR / f"{yesterday_suffix}.jsonl"
+    if not log_path.exists():
+        log.info("condition4_settlement_no_log", date=yesterday_suffix)
+        return
+
+    records: list[dict] = []
+    with open(log_path) as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                records.append(json.loads(line))
+
+    # Per-city tallies for the summary log.
+    summary: dict[str, dict] = {}
+    total_pnl_cents = 0
+    changed = False
+
+    async with KalshiClient(dry_run=True) as kalshi:
+        for rec in records:
+            decision = rec.get("decision")
+            if not decision or "settlement" in rec:
+                continue
+            ticker = decision["ticker"]
+            try:
+                data = await kalshi._get(f"/markets/{ticker}")
+            except Exception as exc:
+                log.warning("condition4_settlement_fetch_failed", ticker=ticker, error=str(exc))
+                continue
+            result = (data.get("market", {}) or {}).get("result")
+            if not result:
+                # Still open — leave unsettled, retry next run.
+                continue
+
+            contracts = int(decision["contracts"])
+            ask = int(decision["yes_ask_cents"])
+            if result == "yes":
+                pnl = contracts * (100 - ask)
+            elif result == "no":
+                pnl = -contracts * ask
+            else:
+                pnl = 0
+
+            rec["settlement"] = {"result": result, "pnl_cents": pnl}
+            changed = True
+
+            city = rec.get("city", "?")
+            tally = summary.setdefault(city, {"wins": 0, "losses": 0, "pnl_cents": 0})
+            if result == "yes":
+                tally["wins"] += 1
+            elif result == "no":
+                tally["losses"] += 1
+            tally["pnl_cents"] += pnl
+            total_pnl_cents += pnl
+
+    if changed:
+        with open(log_path, "w") as f:
+            for rec in records:
+                f.write(json.dumps(rec) + "\n")
+
+    log.info(
+        "condition4_settlement_summary",
+        date=yesterday_suffix,
+        per_city=summary,
+        total_pnl_cents=total_pnl_cents,
+        total_pnl_usd=round(total_pnl_cents / 100, 2),
+    )
+
+
 # ── Scheduler ────────────────────────────────────────────────────────────────
 
 def build_scheduler(paper_mode: bool = False) -> AsyncIOScheduler:
@@ -1227,6 +1305,18 @@ def build_scheduler(paper_mode: bool = False) -> AsyncIOScheduler:
                 replace_existing=True,
             )
         log.info("condition4_jobs_registered", cities=len(CITIES))
+
+        scheduler.add_job(
+            run_condition4_settlement_check,
+            trigger="cron",
+            hour=6, minute=0,
+            timezone=pytz.utc,
+            args=[paper_mode],
+            id="condition4_settlement",
+            name="Condition 4 settlement check",
+            misfire_grace_time=3600,
+            replace_existing=True,
+        )
 
     return scheduler
 
