@@ -1,0 +1,68 @@
+# Condition 4 per-city tuning
+# Source: analysis/output/FINDINGS.md empirical analysis
+# Only NYC and Chicago enabled for initial shadow testing
+
+defaults:
+  min_hours_since_high: 2
+  min_temp_below_high_f: 1.0
+  max_yes_ask_c: 80
+  min_edge_cents: 3
+  max_dollar_per_bet: 5.0
+
+cities:
+  NYC:
+    min_hour_local: 16
+    metar_offset_f: 0.0    # KNYC = Central Park = settlement station; gap ≈ 0
+    min_hours_since_high: 2
+    min_temp_below_high_f: 1.0
+    max_yes_ask_c: 80
+    min_edge_cents: 3
+    max_dollar_per_bet: 5.0
+    enabled: true
+
+  Chicago:
+    min_hour_local: 15
+    metar_offset_f: 0.0    # KMDW = Midway = settlement station; gap ≈ 0
+    min_hours_since_high: 2
+    min_temp_below_high_f: 1.0
+    max_yes_ask_c: 80
+    min_edge_cents: 3
+    max_dollar_per_bet: 5.0
+    enabled: true
+
+  San Antonio:
+    enabled: false
+  Houston:
+    enabled: false
+  Las Vegas:
+    enabled: false
+  Atlanta:
+    enabled: false
+  Denver:
+    enabled: false
+  Phoenix:
+    enabled: false
+  Austin:
+    enabled: false
+  Seattle:
+    enabled: false
+  Miami:
+    enabled: false
+  Boston:
+    enabled: false
+  Dallas:
+    enabled: false
+  Minneapolis:
+    enabled: false
+  LA:
+    enabled: false
+  San Francisco:
+    enabled: false
+  New Orleans:
+    enabled: false
+  Oklahoma City:
+    enabled: false
+  Philadelphia:
+    enabled: false
+  Washington DC:
+    enabled: false
