@@ -24,7 +24,10 @@ from typing import Optional
 import aiohttp
 import pytz
 import structlog
+import yaml
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
+from . import shadow_positions
 
 from .config import (
     BASE_BET_SIZE_USD,
@@ -66,6 +69,27 @@ FORECAST_CACHE_TTL_SECONDS = 3600 * 6  # forecasts update every ~6h
 
 # Condition 3 dedup
 _condition3_attempted: set[str] = set()
+
+# ── Condition 4 shadow trading ───────────────────────────────────────────────
+# Where the shadow-trading decision log lives (one JSONL file per Kalshi date
+# suffix). Every Condition 4 scan appends one line here whether or not it would
+# have placed a bet, so the forward test has a complete audit trail.
+CONDITION4_DECISIONS_DIR = Path(os.environ.get("CONDITION4_DECISIONS_DIR", "condition4_decisions"))
+_gap_table_cache: dict = {}
+_gap_table_cache_date: str = ""
+
+
+def _load_gap_table_cached() -> dict:
+    """Load gap table, reloading once per UTC day."""
+    global _gap_table_cache, _gap_table_cache_date
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if today != _gap_table_cache_date:
+        gap_csv = Path("analysis/metar_cdr_gap.csv")
+        if gap_csv.exists():
+            from .bracket_distribution import load_gap_table
+            _gap_table_cache = load_gap_table(gap_csv)
+            _gap_table_cache_date = today
+    return _gap_table_cache
 
 
 def _persist_state() -> None:
@@ -738,18 +762,22 @@ async def run_late_day_no_sweep(city: CityConfig, paper_mode: bool = False) -> N
 
 # ── Condition 3 (unchanged) ──────────────────────────────────────────────────
 
-async def run_condition3_sweep(paper_mode: bool, tz_name: str) -> None:
+async def run_condition3_sweep_all(paper_mode: bool) -> None:
+    """Every-15-min wrapper: sweep all cities for Condition 3 signal."""
+    await run_condition3_sweep(paper_mode, tz_name=None)
+
+
+async def run_condition3_sweep(paper_mode: bool, tz_name: str | None = None) -> None:
     """
-    Condition 3: runs at 21:00 local for each timezone.
-    Only sweeps cities in tz_name — so Pacific cities are swept at 9pm Pacific,
-    Eastern cities at 9pm Eastern, etc.
-    If market has priced a bracket above CONDITION3_MIN_YES_CENTS, buy YES.
+    Condition 3: fires the moment any bracket is priced >= CONDITION3_MIN_YES_CENTS.
+    Runs every 15 min all day. _condition3_attempted dedup ensures one bet per city per day.
+    If tz_name is given, only sweeps cities in that timezone (legacy; no longer used).
     """
-    log.info("condition3_sweep_start", timezone=tz_name, paper=paper_mode)
+    log.info("condition3_sweep_start", paper=paper_mode)
 
     async with KalshiClient(paper_mode=paper_mode) as kalshi:
         for city in CITIES:
-            if city.timezone != tz_name:
+            if tz_name is not None and city.timezone != tz_name:
                 continue
             key = f"c3_{city.name}"
             if key in _condition3_attempted:
@@ -806,6 +834,44 @@ async def run_condition3_sweep(paper_mode: bool, tz_name: str) -> None:
                 filled_contracts=filled.filled,
                 cost_usd=round(filled.filled * ask_cents / 100, 2),
             )
+
+            # Place NO bets on all other brackets
+            no_decisions = decide_no_bets(market, markets)
+            no_orders = []
+            for no_dec in no_decisions:
+                no_order = await kalshi.place_limit_order(
+                    ticker=no_dec.market.ticker,
+                    side="no",
+                    price_cents=100 - no_dec.price_cents,
+                    quantity=no_dec.quantity,
+                )
+                no_orders.append((no_dec, no_order))
+                log.info(
+                    "condition3_no_order_placed",
+                    city=city.name,
+                    ticker=no_dec.market.ticker,
+                    bracket=no_dec.bracket,
+                    no_price_cents=no_dec.price_cents,
+                    quantity=no_dec.quantity,
+                    order_id=no_order.order_id,
+                )
+
+            if no_orders:
+                no_fills = await asyncio.gather(*[
+                    kalshi.wait_for_fill(no_order, timeout_seconds=FILL_TIMEOUT_SECONDS)
+                    for _, no_order in no_orders
+                ])
+                for (no_dec, _), no_filled in zip(no_orders, no_fills):
+                    no_status = "filled" if no_filled.status in ("filled", "executed") else no_filled.status
+                    log.info(
+                        "condition3_no_bet_done",
+                        city=city.name,
+                        bracket=no_dec.bracket,
+                        order_id=no_filled.order_id,
+                        status=no_status,
+                        filled_contracts=no_filled.filled,
+                        cost_usd=round(no_filled.filled * no_dec.price_cents / 100, 2),
+                    )
 
 
 # ── Price Snapshot (unchanged) ───────────────────────────────────────────────
@@ -876,56 +942,235 @@ async def run_price_snapshot(paper_mode: bool = False) -> None:
                 )
 
 
+# ── Condition 4 shadow job ───────────────────────────────────────────────────
+
+CONDITION4_TUNING_PATH = Path("analysis/output/tuning.yaml")
+
+
+async def run_condition4(city: CityConfig, paper_mode: bool = False) -> None:
+    """Shadow-trade Condition 4 for one city: evaluate the decision, log it to
+    a JSONL audit trail, and "place" it through a DRY_RUN client that can never
+    send a real order. No live trading ever happens here.
+    """
+    # 1. Load per-city tuning ------------------------------------------------
+    if not CONDITION4_TUNING_PATH.exists():
+        log.warning("condition4_no_tuning_file", path=str(CONDITION4_TUNING_PATH))
+        return
+    try:
+        tuning_doc = yaml.safe_load(CONDITION4_TUNING_PATH.read_text()) or {}
+    except Exception as exc:
+        log.warning("condition4_tuning_parse_failed", error=str(exc))
+        return
+
+    cities_cfg = tuning_doc.get("cities", {}) or {}
+    city_cfg = cities_cfg.get(city.name)
+    if not city_cfg or not city_cfg.get("enabled", False):
+        log.info("condition4_city_disabled", city=city.name)
+        return
+
+    from .condition4 import (
+        C4Snapshot,
+        Condition4Tuning,
+        MarketBracket,
+        decide_condition4,
+    )
+
+    # Build Condition4Tuning from the keys the dataclass actually accepts.
+    tuning_fields = Condition4Tuning.__dataclass_fields__.keys()
+    tuning_kwargs = {k: v for k, v in city_cfg.items() if k in tuning_fields}
+    tuning = Condition4Tuning(**tuning_kwargs)
+
+    # 2. Gap table -----------------------------------------------------------
+    gap_table = _load_gap_table_cached()
+    if city.name not in gap_table:
+        log.warning("condition4_no_gap_data", city=city.name)
+        return
+
+    # 3. Weather snapshot ----------------------------------------------------
+    async with aiohttp.ClientSession() as http_session:
+        snap = await get_temp_snapshot(city.noaa_station, city.timezone, http_session)
+    if snap is None:
+        log.warning("condition4_no_snapshot", city=city.name)
+        return
+
+    # Dedup: one decision per (city, trading date) per session.
+    now_local = datetime.now(pytz.timezone(city.timezone))
+    today_date = now_local.date()
+    if shadow_positions.has_decision(city.name, today_date):
+        log.info("condition4_already_logged", city=city.name, date=str(today_date))
+        return
+
+    # 4. Markets + decision (always DRY_RUN for shadow testing) --------------
+    async with KalshiClient(dry_run=True) as kalshi:
+        date_suffix = _today_date_suffix(city.timezone)
+        markets = await kalshi.get_markets_for_series(city.kalshi_series, date_suffix)
+        if not markets:
+            log.info("condition4_no_markets", city=city.name, series=city.kalshi_series)
+            return
+
+        ladder = [
+            MarketBracket(
+                ticker=m.ticker,
+                floor=int(m.floor_strike),
+                cap=int(m.cap_strike),
+                yes_ask_cents=m.yes_ask_cents,
+            )
+            for m in markets
+            if m.strike_type == "between"
+            and m.floor_strike is not None
+            and m.cap_strike is not None
+        ]
+
+        c4_snap = C4Snapshot(
+            running_high_f=snap["running_high_f"],
+            current_f=snap["current_f"],
+            high_set_hour=snap["high_set_hour"],
+        )
+
+        from .fees import fee_cents_per_contract
+
+        decision = decide_condition4(
+            city.name,
+            c4_snap,
+            ladder,
+            now_local,
+            tuning,
+            gap_table[city.name],
+            fee_fn=fee_cents_per_contract,
+        )
+
+        # 5. Decision record -------------------------------------------------
+        decision_record = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "city": city.name,
+            "local_hour": now_local.hour,
+            "local_minute": now_local.minute,
+            "running_high_f": snap["running_high_f"],
+            "current_f": snap["current_f"],
+            "high_set_hour": snap["high_set_hour"],
+            "decision": None,
+            "gate_result": "no_signal",
+        }
+
+        if decision is not None:
+            decision_record["decision"] = {
+                "ticker": decision.ticker,
+                "floor": decision.floor,
+                "cap": decision.cap,
+                "yes_ask_cents": decision.yes_ask_cents,
+                "p_model": decision.p_model,
+                "edge_cents": decision.edge_cents,
+                "contracts": decision.contracts,
+                "cost_cents": decision.cost_cents,
+                "reason": decision.reason,
+            }
+            decision_record["gate_result"] = "bet_placed"
+            # Place through the dry_run client: logs a WARNING and returns a
+            # synthetic order; no HTTP request is ever made.
+            order = await kalshi.place_limit_order(
+                ticker=decision.ticker,
+                side="yes",
+                price_cents=decision.yes_ask_cents,
+                quantity=decision.contracts,
+            )
+            decision_record["dry_run_order_id"] = order.order_id
+
+    # 6. Persist to JSONL audit log -----------------------------------------
+    CONDITION4_DECISIONS_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = CONDITION4_DECISIONS_DIR / f"{date_suffix}.jsonl"
+    with open(log_path, "a") as f:
+        f.write(json.dumps(decision_record) + "\n")
+
+    # Record in the shared position store to dedup later scans this session.
+    shadow_positions.record_decision(city.name, today_date, decision_record)
+
+    # 7. Structured log ------------------------------------------------------
+    if decision is not None:
+        log.info(
+            "condition4_decision_logged",
+            city=city.name,
+            gate_result=decision_record["gate_result"],
+            ticker=decision.ticker,
+            yes_ask_cents=decision.yes_ask_cents,
+            edge_cents=decision.edge_cents,
+        )
+    else:
+        log.info(
+            "condition4_decision_logged",
+            city=city.name,
+            gate_result=decision_record["gate_result"],
+        )
+
+
 # ── Scheduler ────────────────────────────────────────────────────────────────
 
 def build_scheduler(paper_mode: bool = False) -> AsyncIOScheduler:
-    """Register per-city jobs for each strategy."""
+    """Register per-city jobs for each strategy.
+
+    Feature flags (env vars, all default OFF):
+      ENABLE_MORNING_CONVERGENCE=true  — 09:00 local multi-model convergence bet
+      ENABLE_CONTINUOUS_MONITOR=true   — every 30 min 13:00-20:00 confidence bets
+      ENABLE_NO_SWEEP=true             — 19:00 local late-day NO sweep
+
+    Always ON: Condition 3 (21:00 local) and price snapshot (every 15 min).
+    """
     scheduler = AsyncIOScheduler()
+
+    enable_morning  = os.environ.get("ENABLE_MORNING_CONVERGENCE", "false").lower() == "true"
+    enable_monitor  = os.environ.get("ENABLE_CONTINUOUS_MONITOR",  "false").lower() == "true"
+    enable_no_sweep = os.environ.get("ENABLE_NO_SWEEP",            "false").lower() == "true"
+
+    log.info(
+        "scheduler_flags",
+        morning_convergence=enable_morning,
+        continuous_monitor=enable_monitor,
+        no_sweep=enable_no_sweep,
+    )
 
     for city in CITIES:
         tz = pytz.timezone(city.timezone)
 
-        # Morning convergence: 09:00 local
-        scheduler.add_job(
-            run_morning_convergence_bet,
-            trigger="cron",
-            hour=9,
-            minute=0,
-            timezone=tz,
-            args=[city, paper_mode],
-            id=f"morning_{city.name.replace(' ', '_')}",
-            name=f"Morning Convergence {city.name}",
-            misfire_grace_time=600,
-            replace_existing=True,
-        )
+        if enable_morning:
+            scheduler.add_job(
+                run_morning_convergence_bet,
+                trigger="cron",
+                hour=9,
+                minute=0,
+                timezone=tz,
+                args=[city, paper_mode],
+                id=f"morning_{city.name.replace(' ', '_')}",
+                name=f"Morning Convergence {city.name}",
+                misfire_grace_time=600,
+                replace_existing=True,
+            )
 
-        # Continuous monitor: every 30 min 13:00–20:00 local
-        scheduler.add_job(
-            run_continuous_monitor,
-            trigger="cron",
-            hour="13-20",
-            minute="0,30",
-            timezone=tz,
-            args=[city, paper_mode],
-            id=f"monitor_{city.name.replace(' ', '_')}",
-            name=f"Continuous Monitor {city.name}",
-            misfire_grace_time=300,
-            replace_existing=True,
-        )
+        if enable_monitor:
+            scheduler.add_job(
+                run_continuous_monitor,
+                trigger="cron",
+                hour="13-20",
+                minute="0,30",
+                timezone=tz,
+                args=[city, paper_mode],
+                id=f"monitor_{city.name.replace(' ', '_')}",
+                name=f"Continuous Monitor {city.name}",
+                misfire_grace_time=300,
+                replace_existing=True,
+            )
 
-        # Late day NO sweep: 19:00 local
-        scheduler.add_job(
-            run_late_day_no_sweep,
-            trigger="cron",
-            hour=19,
-            minute=0,
-            timezone=tz,
-            args=[city, paper_mode],
-            id=f"late_sweep_{city.name.replace(' ', '_')}",
-            name=f"Late Day NO Sweep {city.name}",
-            misfire_grace_time=600,
-            replace_existing=True,
-        )
+        if enable_no_sweep:
+            scheduler.add_job(
+                run_late_day_no_sweep,
+                trigger="cron",
+                hour=19,
+                minute=0,
+                timezone=tz,
+                args=[city, paper_mode],
+                id=f"late_sweep_{city.name.replace(' ', '_')}",
+                name=f"Late Day NO Sweep {city.name}",
+                misfire_grace_time=600,
+                replace_existing=True,
+            )
 
         log.info(
             "city_jobs_registered",
@@ -934,26 +1179,20 @@ def build_scheduler(paper_mode: bool = False) -> AsyncIOScheduler:
             timezone=city.timezone,
         )
 
-    # Condition 3: one job per unique timezone at 21:00 local
-    seen_tz: set[str] = set()
-    for city in CITIES:
-        if city.timezone in seen_tz:
-            continue
-        seen_tz.add(city.timezone)
-        tz = pytz.timezone(city.timezone)
-        scheduler.add_job(
-            run_condition3_sweep,
-            trigger="cron",
-            hour=21,
-            minute=0,
-            timezone=tz,
-            args=[paper_mode, city.timezone],
-            id=f"condition3_{city.timezone.replace('/', '_')}",
-            name=f"Condition 3 sweep ({city.timezone})",
-            misfire_grace_time=600,
-            replace_existing=True,
-        )
-        log.info("condition3_job_registered", timezone=city.timezone, bet_at=f"21:00 {city.timezone}")
+    # Condition 3: every 15 min all day (UTC), fires immediately when any bracket
+    # crosses CONDITION3_MIN_YES_CENTS. _condition3_attempted dedup prevents repeat bets.
+    scheduler.add_job(
+        run_condition3_sweep_all,
+        trigger="cron",
+        minute="0,15,30,45",
+        timezone=pytz.utc,
+        args=[paper_mode],
+        id="condition3_allday",
+        name="Condition 3 all-day sweep (every 15 min)",
+        misfire_grace_time=300,
+        replace_existing=True,
+    )
+    log.info("condition3_job_registered", schedule="every 15 min all day")
 
     # Condition 4 data logger: every 15 min, all day (self-filters by local hour inside)
     scheduler.add_job(
@@ -969,7 +1208,68 @@ def build_scheduler(paper_mode: bool = False) -> AsyncIOScheduler:
     )
     log.info("price_snapshot_job_registered", interval="every 15 min")
 
+    # Condition 4 shadow trading: dry-run forward test. Gated behind
+    # ENABLE_CONDITION4 (default off). Every 15 min, 10:00-22:00 local per city.
+    enable_c4 = os.environ.get("ENABLE_CONDITION4", "false").lower() == "true"
+    if enable_c4:
+        for city in CITIES:
+            tz = pytz.timezone(city.timezone)
+            scheduler.add_job(
+                run_condition4,
+                trigger="cron",
+                minute="0,15,30,45",
+                hour="10-22",
+                timezone=tz,
+                args=[city, paper_mode],
+                id=f"condition4_{city.name.replace(' ', '_')}",
+                name=f"Condition 4 shadow {city.name}",
+                misfire_grace_time=300,
+                replace_existing=True,
+            )
+        log.info("condition4_jobs_registered", cities=len(CITIES))
+
     return scheduler
+
+
+# Cities where the configured NOAA/METAR station may differ from Kalshi's official
+# settlement station (NWS Climatological Daily Report site). Each entry is a
+# (note) string logged as a WARNING at startup. Only include cities with a
+# concrete, known divergence risk — do not fabricate.
+METAR_SETTLEMENT_RISKS: dict[str, str] = {
+    "NYC": "KJFK used for METAR; Kalshi may settle on Central Park (KNYC). Verify with Kalshi docs.",
+}
+
+
+async def validate_city_markets(paper_mode: bool) -> None:
+    """
+    For each city, fetch today's markets and WARN if zero are returned (e.g. a
+    wrong/renamed series ticker such as Denver's KXHIGHTEMPDEN). Also emit
+    METAR-vs-settlement-station warnings for known-risk cities. Log-only.
+    """
+    for city, note in METAR_SETTLEMENT_RISKS.items():
+        log.warning("metar_settlement_risk", city=city, note=note)
+
+    try:
+        async with KalshiClient(paper_mode=paper_mode) as kalshi:
+            for city in CITIES:
+                date_suffix = _today_date_suffix(city.timezone)
+                try:
+                    markets = await kalshi.get_markets_for_series(city.kalshi_series, date_suffix)
+                except Exception as exc:
+                    log.warning("startup_market_check_failed", city=city.name, error=str(exc))
+                    continue
+                if not markets:
+                    log.warning(
+                        "startup_no_markets",
+                        city=city.name,
+                        series=city.kalshi_series,
+                        date_suffix=date_suffix,
+                        note="zero markets returned — verify series ticker",
+                    )
+                else:
+                    log.info("startup_markets_ok", city=city.name, count=len(markets))
+    except Exception as exc:
+        log.warning("startup_validation_failed", error=str(exc))
 
 
 async def run(paper_mode: bool = False) -> None:
