@@ -76,9 +76,19 @@ class PlacedOrder:
 
 
 class KalshiClient:
-    def __init__(self, paper_mode: bool = False) -> None:
+    def __init__(self, paper_mode: bool = False, **kwargs) -> None:
         self._paper = paper_mode
         self._session: Optional[aiohttp.ClientSession] = None
+
+        # DRY_RUN is enforced at the client layer, not by convention. When on,
+        # the client reads production market data but blocks every mutating
+        # call (order placement, cancellation, raw POST/DELETE). The kwarg
+        # overrides the KALSHI_DRY_RUN env var (default "true").
+        self.dry_run = kwargs.pop(
+            'dry_run',
+            os.environ.get("KALSHI_DRY_RUN", "true").lower() == "true",
+        )
+        log.info("kalshi_client_mode", dry_run=self.dry_run)
 
         key_id = os.environ["KALSHI_API_KEY_ID"]
         key_path = os.environ["KALSHI_KEY_PATH"]
@@ -120,10 +130,14 @@ class KalshiClient:
         return await self._request("GET", f"{API_BASE}{path}", params=params, headers=headers)
 
     async def _post(self, path: str, body: dict) -> dict:
+        if self.dry_run:
+            raise RuntimeError(f"DRY_RUN: mutating call blocked")
         headers = self._signing_headers("POST", path)
         return await self._request("POST", f"{API_BASE}{path}", json=body, headers=headers)
 
     async def _delete(self, path: str) -> dict:
+        if self.dry_run:
+            raise RuntimeError(f"DRY_RUN: mutating call blocked")
         headers = self._signing_headers("DELETE", path)
         return await self._request("DELETE", f"{API_BASE}{path}", headers=headers)
 
@@ -204,6 +218,28 @@ class KalshiClient:
     ) -> PlacedOrder:
         client_id = str(uuid.uuid4())
 
+        if self.dry_run:
+            # DRY_RUN: never touch the network. Return a synthetic filled order
+            # so callers (e.g. the Condition 4 shadow job) can log a decision
+            # without any possibility of a real trade.
+            log.warning(
+                "dry_run_order_blocked",
+                ticker=ticker,
+                side=side,
+                price_cents=price_cents,
+                qty=quantity,
+            )
+            return PlacedOrder(
+                order_id=f"dryrun-{uuid.uuid4().hex[:8]}",
+                client_order_id=client_id,
+                ticker=ticker,
+                side=side,
+                price_cents=price_cents,
+                quantity=quantity,
+                status="filled",
+                filled=quantity,
+            )
+
         if self._paper:
             log.info("paper_order", ticker=ticker, side=side, price_cents=price_cents, qty=quantity)
             return PlacedOrder(
@@ -258,6 +294,9 @@ class KalshiClient:
         )
 
     async def cancel_order(self, order_id: str) -> bool:
+        if self.dry_run:
+            log.info("dry_run_cancel_blocked", order_id=order_id)
+            return True
         if self._paper:
             return True
         try:
